@@ -1,0 +1,59 @@
+@import url("https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,600&display=swap");
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Newsreader", ui-serif, Georgia, serif;
+  --color-ink: #15171a;
+  --color-muted: #6b717a;
+  --color-paper: #f7f3ec;
+  --color-panel: #fffaf2;
+  --color-line: #ded7cc;
+  --color-fern: #2f6f5e;
+  --color-fern-soft: #d7eadf;
+  --color-coral: #db6544;
+  --color-skyline: #27476e;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background:
+    linear-gradient(120deg, rgba(219, 101, 68, 0.08), transparent 36%),
+    linear-gradient(300deg, rgba(47, 111, 94, 0.12), transparent 42%),
+    var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+::selection {
+  background: var(--color-fern-soft);
+}
+
+.scrollbar-soft {
+  scrollbar-color: #b9b1a5 transparent;
+  scrollbar-width: thin;
+}

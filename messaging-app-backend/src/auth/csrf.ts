@@ -1,0 +1,67 @@
+import crypto from "node:crypto";
+import type { NextFunction, Request, Response } from "express";
+import { env } from "../config/env.js";
+import { AppError } from "../errors.js";
+
+export const CSRF_COOKIE = "messaging_csrf";
+export const CSRF_HEADER = "x-csrf-token";
+
+const sign = (value: string) =>
+  crypto
+    .createHmac("sha256", env.CSRF_SECRET)
+    .update(value)
+    .digest("base64url");
+
+const createToken = () => {
+  const nonce = crypto.randomBytes(24).toString("base64url");
+  return `${nonce}.${sign(nonce)}`;
+};
+
+export const isValidCsrfToken = (token: string | undefined) => {
+  if (!token) return false;
+  const [nonce, signature] = token.split(".");
+  if (!nonce || !signature) return false;
+  const expected = Buffer.from(sign(nonce));
+  const actual = Buffer.from(signature);
+  if (actual.length !== expected.length) return false;
+  return crypto.timingSafeEqual(actual, expected);
+};
+
+export const setCsrfCookie = (res: Response) => {
+  const token = createToken();
+  res.cookie(CSRF_COOKIE, token, {
+    httpOnly: false,
+    secure: env.NODE_ENV === "production",
+    sameSite: env.NODE_ENV === "production" ? "none" : "lax",
+    path: "/",
+    maxAge: 24 * 60 * 60 * 1000,
+  });
+  return token;
+};
+
+export const ensureCsrfCookie = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  if (!isValidCsrfToken(req.cookies?.[CSRF_COOKIE])) {
+    setCsrfCookie(res);
+  }
+  next();
+};
+
+export const csrfProtection = (
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+) => {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
+
+  const cookieToken = req.cookies?.[CSRF_COOKIE];
+  const headerToken = req.header(CSRF_HEADER);
+  if (!isValidCsrfToken(cookieToken) || cookieToken !== headerToken) {
+    return next(new AppError(403, "Invalid CSRF token", "INVALID_CSRF"));
+  }
+
+  next();
+};

@@ -1,0 +1,7 @@
+node_modules
+dist
+coverage
+# Keep environment variables out of version control
+.env
+addAllUsersToGrupChat.js
+deleteMessages.js

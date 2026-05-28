@@ -1,0 +1,25 @@
+import { Router } from "express";
+import { getCurrentUser, requireAuth } from "../middleware/auth.js";
+import { imageUpload } from "../middleware/upload.js";
+import { aboutSchema } from "../schemas.js";
+import { listUsers, updateAbout, updateAvatar } from "../services/user.service.js";
+
+export const userRouter = Router();
+
+userRouter.use(requireAuth);
+
+userRouter.get("/users", async (req, res) => {
+  const user = getCurrentUser(req);
+  res.json({ users: await listUsers(user.id) });
+});
+
+userRouter.patch("/users/me/about", async (req, res) => {
+  const user = getCurrentUser(req);
+  const input = aboutSchema.parse(req.body);
+  res.json({ user: await updateAbout(user.id, input.about) });
+});
+
+userRouter.post("/users/me/avatar", imageUpload.single("avatar"), async (req, res) => {
+  const user = getCurrentUser(req);
+  res.json({ user: await updateAvatar(user.id, req.file) });
+});

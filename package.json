@@ -1,0 +1,21 @@
+{
+  "name": "messaging-app-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "messaging-app-backend",
+    "messaging-app-frontend"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace messaging-app-backend & npm run dev --workspace messaging-app-frontend",
+    "db:dev": "npx @electric-sql/pglite-socket --port 5432 --host 127.0.0.1 --extensions pgcrypto --max-connections 10 -d .pglite-data",
+    "build": "npm run build --workspace messaging-app-backend && npm run build --workspace messaging-app-frontend",
+    "lint": "npm run lint --workspace messaging-app-backend && npm run lint --workspace messaging-app-frontend",
+    "test": "npm run test --workspace messaging-app-backend && npm run test --workspace messaging-app-frontend",
+    "e2e": "npm run e2e --workspace messaging-app-frontend",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "prettier": "^3.6.2"
+  }
+}
