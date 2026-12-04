@@ -10,10 +10,12 @@ const sign = (value: string) =>
   crypto
     .createHmac("sha256", env.CSRF_SECRET)
     .update(value)
-    .digest("base64url");
+    .digest()
+    .subarray(0, 16)
+    .toString("base64url");
 
 const createToken = () => {
-  const nonce = crypto.randomBytes(24).toString("base64url");
+  const nonce = crypto.randomBytes(16).toString("base64url");
   return `${nonce}.${sign(nonce)}`;
 };
 
@@ -45,7 +47,9 @@ export const ensureCsrfCookie = (
   next: NextFunction,
 ) => {
   if (!isValidCsrfToken(req.cookies?.[CSRF_COOKIE])) {
-    setCsrfCookie(res);
+    const token = setCsrfCookie(res);
+    if (!req.cookies) req.cookies = {};
+    req.cookies[CSRF_COOKIE] = token;
   }
   next();
 };

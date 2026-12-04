@@ -482,7 +482,7 @@ const encodeKeysetCursor = (createdAt: Date | string, id: string) =>
 export const getMessages = async (
   userId: string,
   chatId: string,
-  options: { cursor?: string; limit: number },
+  options: { cursor?: string; limit: number; omitSenders?: boolean },
 ) => {
   await assertChatMember(chatId, userId);
 
@@ -558,27 +558,33 @@ export const getMessages = async (
     const oldest = page[page.length - 1];
     const nextCursor = hasMore && oldest ? encodeKeysetCursor(oldest.createdAt, oldest.id) : null;
 
-    // Fetch deduplicated sender summaries (cache hit avoids DB completely)
-    const senderIds = Array.from(new Set(page.map((m) => m.senderId)));
-    const senders: Record<string, unknown> = {};
-    const missingIds: string[] = [];
+    const cachedMembers = options.omitSenders ? chatMembersCache.get(chatId) : undefined;
+    const senderIds = Array.from(new Set(page.map((m) => m.senderId))).filter(
+      (sid) => !cachedMembers?.set.has(sid),
+    );
 
-    for (const sid of senderIds) {
-      const cached = userProfileCache.get(sid);
-      if (cached) {
-        senders[sid] = formatSenderSummary(cached);
-      } else {
-        missingIds.push(sid);
+    let senders: Record<string, unknown> | undefined;
+    if (!options.omitSenders || senderIds.length > 0) {
+      senders = {};
+      const missingIds: string[] = [];
+
+      for (const sid of senderIds) {
+        const cached = userProfileCache.get(sid);
+        if (cached) {
+          senders[sid] = formatSenderSummary(cached);
+        } else {
+          missingIds.push(sid);
+        }
       }
-    }
 
-    if (missingIds.length > 0) {
-      const { rows: userRows } = await pool.query<UserLike>(
-        `SELECT id, "firstName", "lastName", avatar FROM "User" WHERE id = ANY($1::text[])`,
-        [missingIds],
-      );
-      for (const u of userRows) {
-        senders[u.id] = formatSenderSummary(u);
+      if (missingIds.length > 0) {
+        const { rows: userRows } = await pool.query<UserLike>(
+          `SELECT id, "firstName", "lastName", avatar FROM "User" WHERE id = ANY($1::text[])`,
+          [missingIds],
+        );
+        for (const u of userRows) {
+          senders[u.id] = formatSenderSummary(u);
+        }
       }
     }
 
@@ -586,7 +592,7 @@ export const getMessages = async (
       messages: page
         .reverse()
         .map((m) => formatMessage(m, { includeChatId: false, includeSender: false })),
-      senders,
+      ...(senders !== undefined ? { senders } : {}),
       nextCursor,
     };
   }
@@ -605,10 +611,14 @@ export const getMessages = async (
   const page = hasMore ? messages.slice(0, options.limit) : messages;
   const oldest = page[page.length - 1];
   const nextCursor = hasMore && oldest ? encodeKeysetCursor(oldest.createdAt, oldest.id) : null;
-  const senders: Record<string, unknown> = {};
-  for (const m of page) {
-    if (m.sender && !senders[m.senderId]) {
-      senders[m.senderId] = formatSenderSummary(m.sender);
+
+  let senders: Record<string, unknown> | undefined;
+  if (!options.omitSenders) {
+    senders = {};
+    for (const m of page) {
+      if (m.sender && !senders[m.senderId]) {
+        senders[m.senderId] = formatSenderSummary(m.sender);
+      }
     }
   }
 
@@ -616,7 +626,7 @@ export const getMessages = async (
     messages: page
       .reverse()
       .map((m) => formatMessage(m, { includeChatId: false, includeSender: false })),
-    senders,
+    ...(senders !== undefined ? { senders } : {}),
     nextCursor,
   };
 };

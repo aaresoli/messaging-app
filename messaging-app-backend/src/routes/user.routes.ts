@@ -3,6 +3,7 @@ import { getCurrentUser, requireAuth } from "../middleware/auth.js";
 import { imageUpload } from "../middleware/upload.js";
 import { aboutSchema } from "../schemas.js";
 import { listUsers, updateAbout, updateAvatar } from "../services/user.service.js";
+import { encodeWireUsers, wantsWireV2 } from "../wire/httpWire.js";
 
 export const userRouter = Router();
 
@@ -10,7 +11,12 @@ userRouter.use(requireAuth);
 
 userRouter.get("/users", async (req, res) => {
   const user = getCurrentUser(req);
-  res.json({ users: await listUsers(user.id) });
+  const users = await listUsers(user.id);
+  if (wantsWireV2(req.headers)) {
+    res.setHeader("X-Wire", "2");
+    return res.json(encodeWireUsers(users));
+  }
+  res.json({ users });
 });
 
 userRouter.patch("/users/me/about", async (req, res) => {
