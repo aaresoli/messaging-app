@@ -1,0 +1,514 @@
+import http from "node:http";
+import type net from "node:net";
+import { io as ioc, type Socket as ClientSocket } from "socket.io-client";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ACCESS_COOKIE, createAccessToken } from "../src/auth/tokens.js";
+import {
+  WIRE_EVENT,
+  WIRE_VERSION,
+  b64ToUuid,
+  decodeMsgFlags,
+  encodeMsgFlags,
+  encodeSendAck,
+  encodeWireChatUpdated,
+  encodeWireMessageNew,
+  encodeWirePresence,
+  uuidToB64,
+} from "../src/realtime/socketWire.js";
+
+const U1 = "11111111-1111-4111-8111-111111111111";
+const U2 = "22222222-2222-4222-8222-222222222222";
+const U3 = "33333333-3333-4333-8333-333333333333";
+const U4 = "44444444-4444-4444-8444-444444444444";
+const U5 = "55555555-5555-4555-8555-555555555555";
+const C1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const C2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+const chatMemberships = new Map<string, string[]>([
+  [C1, [U1, U2, U5]],
+  [C2, [U3, U4]],
+]);
+
+const mocks = vi.hoisted(() => {
+  let msgSeq = 0;
+  return {
+    nextMsgSeq: () => ++msgSeq,
+    poolQuery: vi.fn(),
+    userUpdate: vi.fn(),
+    chatMemberFindMany: vi.fn(),
+    invalidateUserProfile: vi.fn(),
+  };
+});
+
+vi.mock("../src/db/prisma.js", () => ({
+  pool: {
+    query: mocks.poolQuery,
+  },
+  prisma: {
+    user: { update: mocks.userUpdate },
+    chatMember: { findMany: mocks.chatMemberFindMany },
+  },
+}));
+
+vi.mock("../src/services/cache.js", () => ({
+  invalidateUserProfile: mocks.invalidateUserProfile,
+}));
+
+vi.mock("../src/services/chat.service.js", () => ({
+  assertChatMember: vi.fn(async (chatId: string, userId: string) => {
+    const members = chatMemberships.get(chatId) ?? [];
+    if (!members.includes(userId)) {
+      throw new Error("NOT_CHAT_MEMBER");
+    }
+    return { chatId, userId };
+  }),
+  markChatRead: vi.fn(async () => "2026-05-27T10:05:00.000Z"),
+  sendMessageFast: vi.fn(
+    async (
+      userId: string,
+      chatId: string,
+      input: { content?: string; type: string; clientMessageId?: string },
+    ) => {
+      const seq = mocks.nextMsgSeq();
+      const id = `99999999-9999-4999-8999-${String(seq).padStart(12, "0")}`;
+      const memberIds = chatMemberships.get(chatId) ?? [userId];
+      return {
+        message: {
+          id,
+          chatId,
+          senderId: userId,
+          content: input.content ?? "",
+          type: input.type,
+          status: "SENT",
+          clientMessageId: input.clientMessageId,
+          createdAt: "2026-05-27T10:00:00.123Z",
+          sender: {
+            id: userId,
+            firstName: "User",
+            lastName: userId.slice(0, 4),
+          },
+        },
+        memberIds,
+      };
+    },
+  ),
+}));
+
+import { attachSocketServer } from "../src/realtime/socket.js";
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const connectClient = (
+  port: number,
+  userId: string,
+  opts: { wireV2?: boolean; queryWire2?: boolean } = {},
+): Promise<ClientSocket> =>
+  new Promise((resolve, reject) => {
+    const token = createAccessToken({ id: userId, email: `${userId}@example.com` });
+    const socket = ioc(`http://127.0.0.1:${port}`, {
+      transports: ["websocket"],
+      forceNew: true,
+      reconnection: false,
+      extraHeaders: {
+        cookie: `${ACCESS_COOKIE}=${token}`,
+      },
+      ...(opts.wireV2 ? { auth: { w: WIRE_VERSION } } : {}),
+      ...(opts.queryWire2 ? { query: { w: String(WIRE_VERSION) } } : {}),
+    });
+    socket.once("connect", () => resolve(socket));
+    socket.once("connect_error", reject);
+  });
+
+const createTrackedServer = async () => {
+  const server = http.createServer();
+  const tcpSockets = new Set<net.Socket>();
+  const closedTotals = { read: 0, written: 0 };
+
+  server.on("connection", (sock) => {
+    tcpSockets.add(sock);
+    sock.once("close", () => {
+      closedTotals.read += sock.bytesRead;
+      closedTotals.written += sock.bytesWritten;
+      tcpSockets.delete(sock);
+    });
+  });
+
+  attachSocketServer(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as net.AddressInfo;
+
+  const getBytes = () => {
+    let read = closedTotals.read;
+    let written = closedTotals.written;
+    for (const sock of tcpSockets) {
+      read += sock.bytesRead;
+      written += sock.bytesWritten;
+    }
+    return { read, written, total: read + written };
+  };
+
+  const close = () =>
+    new Promise<void>((resolve) => {
+      for (const sock of tcpSockets) sock.destroy();
+      server.close(() => resolve());
+    });
+
+  return { port: addr.port, getBytes, close };
+};
+
+describe("socket wire codec", () => {
+  it("round-trips UUIDs to 22-char base64url and passes through non-UUIDs", () => {
+    const samples = [
+      "00000000-0000-0000-0000-000000000000",
+      "ffffffff-ffff-ffff-ffff-ffffffffffff",
+      "550e8400-e29b-41d4-a716-446655440000",
+      U1,
+      U2,
+      C1,
+    ];
+    for (const uuid of samples) {
+      const b64 = uuidToB64(uuid);
+      expect(b64).toHaveLength(22);
+      expect(b64ToUuid(b64)).toBe(uuid.toLowerCase());
+    }
+    expect(uuidToB64("550E8400-E29B-41D4-A716-446655440000")).toBe(
+      uuidToB64("550e8400-e29b-41d4-a716-446655440000"),
+    );
+    expect(uuidToB64("chat-1")).toBe("chat-1");
+    expect(b64ToUuid("client-msg-12345678901")).toBe("client-msg-12345678901");
+  });
+
+  it("packs and unpacks message type and status flags losslessly", () => {
+    const types = ["TEXT", "IMAGE", "VIDEO", "AUDIO", "FILE"] as const;
+    const statuses = ["SENT", "DELIVERED", "READ", "SENDING", "FAILED"] as const;
+    expect(encodeMsgFlags("TEXT", "SENT")).toBe(0);
+    for (const type of types) {
+      for (const status of statuses) {
+        expect(decodeMsgFlags(encodeMsgFlags(type, status))).toEqual({
+          type,
+          status,
+        });
+      }
+    }
+  });
+
+  it("encodes compact message, ack, and presence tuples omitting defaults/nulls", () => {
+    const ts = "2026-05-27T10:00:00.123Z";
+    const tsMs = Date.parse(ts);
+    const msgTuple = encodeWireMessageNew(
+      {
+        id: U1,
+        chatId: C1,
+        senderId: U2,
+        content: "hello",
+        type: "TEXT",
+        status: "SENT",
+        clientMessageId: U3,
+        createdAt: ts,
+      },
+      0,
+      false,
+    );
+    expect(msgTuple).toEqual([uuidToB64(U1), 0, uuidToB64(U2), "hello", tsMs, 0]);
+
+    const imgTuple = encodeWireMessageNew(
+      {
+        id: U1,
+        chatId: C1,
+        senderId: U2,
+        content: "https://cdn/img.png",
+        type: "IMAGE",
+        status: "SENT",
+        clientMessageId: U3,
+        createdAt: ts,
+        media: { url: "https://cdn/img.png", mimeType: "image/png", size: 42 },
+      },
+      0,
+      true,
+    );
+    expect(imgTuple).toEqual([
+      uuidToB64(U1),
+      0,
+      uuidToB64(U2),
+      "https://cdn/img.png",
+      tsMs,
+      1,
+      uuidToB64(U3),
+      ["https://cdn/img.png", "image/png", 42],
+    ]);
+
+    expect(encodeWireChatUpdated({ id: U1, senderId: U2, content: "hi", type: "TEXT", status: "SENT", createdAt: ts }, uuidToB64(C1))).toEqual([
+      uuidToB64(C1),
+      uuidToB64(U1),
+      uuidToB64(U2),
+      "hi",
+      tsMs,
+      0,
+    ]);
+
+    expect(encodeSendAck(U1, ts, "SENT")).toEqual([1, uuidToB64(U1), tsMs]);
+    expect(encodeSendAck(U1, ts, "READ")).toEqual([1, uuidToB64(U1), tsMs, 2]);
+    expect(encodeWirePresence(U1, true, new Date(tsMs))).toEqual([uuidToB64(U1), 1]);
+    expect(encodeWirePresence(U1, false, new Date(tsMs))).toEqual([uuidToB64(U1), 0, tsMs]);
+  });
+});
+
+describe("socket.io wire protocol & scoped presence integration", () => {
+  const activeClients: ClientSocket[] = [];
+  const activeServers: Array<{ close: () => Promise<void> }> = [];
+
+  beforeEach(() => {
+    mocks.poolQuery.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (sql.includes('FROM "ChatMember"')) {
+        const uid = String(params[0]);
+        const peers = new Set<string>();
+        for (const members of chatMemberships.values()) {
+          if (members.includes(uid)) {
+            for (const m of members) {
+              if (m !== uid) peers.add(m);
+            }
+          }
+        }
+        return { rows: Array.from(peers).map((userId) => ({ userId })) };
+      }
+      return { rows: [] };
+    });
+  });
+
+  afterAll(async () => {
+    for (const c of activeClients) c.disconnect();
+    for (const s of activeServers) await s.close();
+  });
+
+  it("scopes presence updates strictly to users sharing a chat and omits lastSeen when online", async () => {
+    const srv = await createTrackedServer();
+    activeServers.push(srv);
+
+    const c2 = await connectClient(srv.port, U2, { wireV2: true });
+    const c3 = await connectClient(srv.port, U3, { wireV2: true });
+    const c4 = await connectClient(srv.port, U4, { wireV2: true });
+    activeClients.push(c2, c3, c4);
+    await wait(50);
+
+    const u2Events: unknown[] = [];
+    const u3Events: unknown[] = [];
+    const u4Events: unknown[] = [];
+    c2.on(WIRE_EVENT.PRESENCE_UPDATE, (p) => u2Events.push(p));
+    c3.on(WIRE_EVENT.PRESENCE_UPDATE, (p) => u3Events.push(p));
+    c4.on(WIRE_EVENT.PRESENCE_UPDATE, (p) => u4Events.push(p));
+
+    const c1 = await connectClient(srv.port, U1, { wireV2: true });
+    activeClients.push(c1);
+    await wait(80);
+
+    // U1 shares C1 with U2 only (not U3 or U4)
+    expect(u2Events).toEqual([[uuidToB64(U1), 1]]);
+    expect(u3Events).toEqual([]);
+    expect(u4Events).toEqual([]);
+
+    // Disconnect U1 and verify offline presence after 1500ms debounce goes only to U2
+    c1.disconnect();
+    await wait(1650);
+
+    expect(u2Events).toHaveLength(2);
+    const offlineEvent = u2Events[1] as [string, number, number];
+    expect(offlineEvent[0]).toBe(uuidToB64(U1));
+    expect(offlineEvent[1]).toBe(0);
+    expect(typeof offlineEvent[2]).toBe("number");
+    expect(u3Events).toEqual([]);
+    expect(u4Events).toEqual([]);
+
+    c2.disconnect();
+    c3.disconnect();
+    c4.disconnect();
+    await srv.close();
+  });
+
+  it("negotiates w=2 aliases and compact tuples while preserving w=1 compatibility", async () => {
+    const srv = await createTrackedServer();
+    activeServers.push(srv);
+
+    const c1 = await connectClient(srv.port, U1, { wireV2: true });
+    const c2 = await connectClient(srv.port, U2, { queryWire2: true });
+    const c5 = await connectClient(srv.port, U5, { wireV2: false }); // legacy w=1 unjoined
+    activeClients.push(c1, c2, c5);
+
+    const joinAck1 = await new Promise<unknown>((resolve) =>
+      c1.emit(WIRE_EVENT.CHAT_JOIN, [uuidToB64(C1)], resolve),
+    );
+    const joinAck2 = await new Promise<unknown>((resolve) =>
+      c2.emit(WIRE_EVENT.CHAT_JOIN, [uuidToB64(C1)], resolve),
+    );
+    expect(joinAck1).toEqual([1, 0]);
+    expect(joinAck2).toEqual([1, 0]);
+
+    const c2TypingStart = new Promise<unknown>((resolve) =>
+      c2.once(WIRE_EVENT.TYPING_START, resolve),
+    );
+    const c2TypingStop = new Promise<unknown>((resolve) =>
+      c2.once(WIRE_EVENT.TYPING_STOP, resolve),
+    );
+    c1.emit(WIRE_EVENT.TYPING_START, 0);
+    c1.emit(WIRE_EVENT.TYPING_STOP, 0);
+    expect(await c2TypingStart).toEqual([0, uuidToB64(U1)]);
+    expect(await c2TypingStop).toEqual([0, uuidToB64(U1)]);
+
+    const c2MsgPromise = new Promise<unknown>((resolve) =>
+      c2.once(WIRE_EVENT.MESSAGE_NEW, resolve),
+    );
+    const c5UpdatedPromise = new Promise<unknown>((resolve) =>
+      c5.once("chat:updated", resolve),
+    );
+
+    const clientMsgId = "77777777-7777-4777-8777-777777777777";
+    const sendAck = await new Promise<unknown>((resolve) =>
+      c1.emit(WIRE_EVENT.MESSAGE_SEND, [0, "Compact hello!", uuidToB64(clientMsgId)], resolve),
+    );
+    expect(Array.isArray(sendAck)).toBe(true);
+    const ackArr = sendAck as [number, string, number];
+    expect(ackArr[0]).toBe(1);
+    expect(ackArr[1]).toHaveLength(22);
+
+    const c2Msg = (await c2MsgPromise) as unknown[];
+    expect(c2Msg).toEqual([
+      ackArr[1],
+      0,
+      uuidToB64(U1),
+      "Compact hello!",
+      Date.parse("2026-05-27T10:00:00.123Z"),
+      0,
+    ]);
+
+    const c5Updated = (await c5UpdatedPromise) as {
+      chatId: string;
+      lastMessage: { id: string; content: string };
+    };
+    expect(c5Updated.chatId).toBe(C1);
+    expect(c5Updated.lastMessage.id).toBe(b64ToUuid(ackArr[1]));
+    expect(c5Updated.lastMessage.content).toBe("Compact hello!");
+
+    const c2ReadPromise = new Promise<unknown>((resolve) =>
+      c2.once(WIRE_EVENT.MESSAGE_READ, resolve),
+    );
+    c1.emit(WIRE_EVENT.MESSAGE_READ, 0);
+    expect(await c2ReadPromise).toEqual([
+      0,
+      uuidToB64(U1),
+      Date.parse("2026-05-27T10:05:00.000Z"),
+    ]);
+
+    c1.disconnect();
+    c2.disconnect();
+    c5.disconnect();
+    await srv.close();
+  });
+
+  it("achieves major real TCP wire-byte reduction in w=2 vs legacy w=1 session", async () => {
+    const runSession = async (wireV2: boolean) => {
+      const srv = await createTrackedServer();
+      const s1 = await connectClient(srv.port, U1, { wireV2 });
+      const s2 = await connectClient(srv.port, U2, { wireV2 });
+      const s3 = await connectClient(srv.port, U3, { wireV2 });
+      const s4 = await connectClient(srv.port, U4, { wireV2 });
+      const s5 = await connectClient(srv.port, U5, { wireV2 });
+      await wait(30);
+      const afterConnect = srv.getBytes();
+
+      if (wireV2) {
+        await Promise.all([
+          new Promise((r) => s1.emit(WIRE_EVENT.CHAT_JOIN, [uuidToB64(C1)], r)),
+          new Promise((r) => s2.emit(WIRE_EVENT.CHAT_JOIN, [uuidToB64(C1)], r)),
+        ]);
+        for (let i = 0; i < 10; i++) {
+          const clientMsgId = `88888888-8888-4888-8888-${String(i).padStart(12, "0")}`;
+          const peerGot = new Promise<void>((r) => s2.once(WIRE_EVENT.MESSAGE_NEW, () => r()));
+          const unjoinedGot = new Promise<void>((r) => s5.once(WIRE_EVENT.CHAT_UPDATED, () => r()));
+          await new Promise<void>((r) =>
+            s1.emit(
+              WIRE_EVENT.MESSAGE_SEND,
+              [0, `Message number ${i} over compact wire`, uuidToB64(clientMsgId)],
+              () => r(),
+            ),
+          );
+          await Promise.all([peerGot, unjoinedGot]);
+        }
+        for (let i = 0; i < 5; i++) {
+          const pStart = new Promise<void>((r) => s2.once(WIRE_EVENT.TYPING_START, () => r()));
+          s1.emit(WIRE_EVENT.TYPING_START, 0);
+          await pStart;
+          const pStop = new Promise<void>((r) => s2.once(WIRE_EVENT.TYPING_STOP, () => r()));
+          s1.emit(WIRE_EVENT.TYPING_STOP, 0);
+          await pStop;
+        }
+        for (let i = 0; i < 3; i++) {
+          const pRead = new Promise<void>((r) => s2.once(WIRE_EVENT.MESSAGE_READ, () => r()));
+          s1.emit(WIRE_EVENT.MESSAGE_READ, 0);
+          await pRead;
+        }
+      } else {
+        await Promise.all([
+          new Promise((r) => s1.emit("chat:join", { chatId: C1 }, r)),
+          new Promise((r) => s2.emit("chat:join", { chatId: C1 }, r)),
+        ]);
+        for (let i = 0; i < 10; i++) {
+          const clientMsgId = `88888888-8888-4888-8888-${String(i).padStart(12, "0")}`;
+          const peerGot = new Promise<void>((r) => s2.once("message:new", () => r()));
+          const unjoinedGot = new Promise<void>((r) => s5.once("chat:updated", () => r()));
+          await new Promise<void>((r) =>
+            s1.emit(
+              "message:new",
+              {
+                chatId: C1,
+                content: `Message number ${i} over compact wire`,
+                clientMessageId: clientMsgId,
+              },
+              () => r(),
+            ),
+          );
+          await Promise.all([peerGot, unjoinedGot]);
+        }
+        for (let i = 0; i < 5; i++) {
+          const pStart = new Promise<void>((r) => s2.once("typing:start", () => r()));
+          s1.emit("typing:start", { chatId: C1 });
+          await pStart;
+          const pStop = new Promise<void>((r) => s2.once("typing:stop", () => r()));
+          s1.emit("typing:stop", { chatId: C1 });
+          await pStop;
+        }
+        for (let i = 0; i < 3; i++) {
+          const pRead = new Promise<void>((r) => s2.once("message:read", () => r()));
+          s1.emit("message:read", { chatId: C1 });
+          await pRead;
+        }
+      }
+
+      await wait(50);
+      const totalBytes = srv.getBytes();
+      const eventBytes = {
+        read: totalBytes.read - afterConnect.read,
+        written: totalBytes.written - afterConnect.written,
+        total: totalBytes.total - afterConnect.total,
+      };
+      s1.disconnect();
+      s2.disconnect();
+      s3.disconnect();
+      s4.disconnect();
+      s5.disconnect();
+      await srv.close();
+      return { totalBytes, eventBytes, afterConnect };
+    };
+
+    const legacy = await runSession(false);
+    const wireV2 = await runSession(true);
+
+    const totalSavingsPct =
+      ((legacy.totalBytes.total - wireV2.totalBytes.total) / legacy.totalBytes.total) * 100;
+    const eventSavingsPct =
+      ((legacy.eventBytes.total - wireV2.eventBytes.total) / legacy.eventBytes.total) * 100;
+    console.info(
+      `[socket-wire-test] total: legacy=${legacy.totalBytes.total}B vs w2=${wireV2.totalBytes.total}B (${totalSavingsPct.toFixed(1)}% saved) | events-only: legacy=${legacy.eventBytes.total}B vs w2=${wireV2.eventBytes.total}B (${eventSavingsPct.toFixed(1)}% saved)`,
+    );
+    expect(wireV2.totalBytes.total).toBeLessThan(legacy.totalBytes.total);
+    expect(wireV2.eventBytes.total).toBeLessThan(legacy.eventBytes.total * 0.5);
+  });
+});

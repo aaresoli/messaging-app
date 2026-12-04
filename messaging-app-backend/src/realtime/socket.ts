@@ -12,6 +12,18 @@ import {
   markChatRead,
   sendMessageFast,
 } from "../services/chat.service.js";
+import {
+  WIRE_EVENT,
+  WIRE_VERSION,
+  b64ToUuid,
+  encodeSendAck,
+  encodeWireChatUpdated,
+  encodeWireMessageNew,
+  encodeWirePresence,
+  toEpochMs,
+  uuidToB64,
+  type WireMessageLike,
+} from "./socketWire.js";
 
 let io: Server | null = null;
 const onlineSocketCounts = new Map<string, number>();
@@ -20,16 +32,53 @@ const offlineTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const chatRoom = (chatId: string) => `chat:${chatId}`;
 const userRoom = (userId: string) => `user:${userId}`;
 
-const joinedChats = (socket: { data: { joinedChatIds?: Set<string> } }) => {
+type SocketWireData = {
+  user?: { id: string; email: string };
+  joinedChatIds?: Set<string>;
+  wireVersion?: number;
+  chatToAlias?: Map<string, number>;
+  aliasToChat?: Map<number, string>;
+  nextAliasId?: number;
+};
+
+const isWireV2Socket = (socket: { data: SocketWireData }) =>
+  socket.data.wireVersion === WIRE_VERSION;
+
+const joinedChats = (socket: { data: SocketWireData }) => {
   if (!socket.data.joinedChatIds) socket.data.joinedChatIds = new Set();
   return socket.data.joinedChatIds;
 };
 
 const assertJoinedChat = (
-  socket: { data: { joinedChatIds?: Set<string> } },
+  socket: { data: SocketWireData },
   chatId: string,
 ) => {
   if (!joinedChats(socket).has(chatId)) throw new Error("Not joined to chat");
+};
+
+const getChatAlias = (socket: { data: SocketWireData }, chatId: string) =>
+  socket.data.chatToAlias?.get(chatId);
+
+const getOrCreateChatAlias = (socket: { data: SocketWireData }, chatId: string) => {
+  if (!socket.data.chatToAlias) socket.data.chatToAlias = new Map();
+  if (!socket.data.aliasToChat) socket.data.aliasToChat = new Map();
+  const existing = socket.data.chatToAlias.get(chatId);
+  if (existing !== undefined) return existing;
+  const aliasId = socket.data.nextAliasId ?? 0;
+  socket.data.nextAliasId = aliasId + 1;
+  socket.data.chatToAlias.set(chatId, aliasId);
+  socket.data.aliasToChat.set(aliasId, chatId);
+  return aliasId;
+};
+
+const resolveChatRef = (socket: { data: SocketWireData }, ref: unknown): string | null => {
+  if (typeof ref === "number") {
+    return socket.data.aliasToChat?.get(ref) ?? null;
+  }
+  if (typeof ref === "string") {
+    return b64ToUuid(ref);
+  }
+  return null;
 };
 
 const persistPresence = async (userId: string, isOnline: boolean, lastSeen: Date) => {
@@ -51,6 +100,104 @@ const persistPresence = async (userId: string, isOnline: boolean, lastSeen: Date
   }
 };
 
+const getPeerUserIds = async (userId: string): Promise<string[]> => {
+  try {
+    let rawIds: string[] = [];
+    if (pool) {
+      const { rows } = await pool.query<{ userId: string }>(
+        `SELECT DISTINCT cm2."userId"
+         FROM "ChatMember" cm1
+         JOIN "ChatMember" cm2 ON cm2."chatId" = cm1."chatId"
+         WHERE cm1."userId" = $1 AND cm2."userId" <> $1`,
+        [userId],
+      );
+      rawIds = rows.map((r) => r.userId);
+    } else if (prisma?.chatMember?.findMany) {
+      const rows = await prisma.chatMember.findMany({
+        where: {
+          userId: { not: userId },
+          chat: { members: { some: { userId } } },
+        },
+        select: { userId: true },
+        distinct: ["userId"],
+      });
+      rawIds = rows.map((r) => r.userId);
+    }
+    return Array.from(new Set(rawIds.filter((id) => Boolean(id) && id !== userId)));
+  } catch (error) {
+    logger.warn({ error, userId }, "Failed to fetch peer user IDs for presence");
+    return [];
+  }
+};
+
+const emitPresenceToPeers = async (
+  userId: string,
+  isOnline: boolean,
+  lastSeen: Date,
+  senderSocket?: Socket,
+) => {
+  if (!io || io.sockets.sockets.size === 0) return;
+  const peerIds = await getPeerUserIds(userId);
+  if (!io || peerIds.length === 0) return;
+
+  let wirePayload: ReturnType<typeof encodeWirePresence> | undefined;
+  let legacyPayload:
+    | { userId: string; isOnline: boolean; lastSeen: string }
+    | undefined;
+
+  for (const peerId of peerIds) {
+    const uRoom = io.sockets.adapter.rooms.get(userRoom(peerId));
+    if (!uRoom) continue;
+    for (const socketId of uRoom) {
+      if (senderSocket && socketId === senderSocket.id) continue;
+      const target = io.sockets.sockets.get(socketId);
+      if (!target) continue;
+      if (isWireV2Socket(target)) {
+        wirePayload ??= encodeWirePresence(userId, isOnline, lastSeen);
+        target.emit(WIRE_EVENT.PRESENCE_UPDATE, wirePayload);
+      } else {
+        legacyPayload ??= {
+          userId,
+          isOnline,
+          lastSeen: lastSeen.toISOString(),
+        };
+        target.emit("presence:update", legacyPayload);
+      }
+    }
+  }
+};
+
+const emitTypingToRoom = (
+  chatId: string,
+  userId: string,
+  legacyEvent: "typing:start" | "typing:stop",
+  wireEvent: typeof WIRE_EVENT.TYPING_START | typeof WIRE_EVENT.TYPING_STOP,
+  senderSocket: Socket,
+) => {
+  if (!io) return;
+  const roomSockets = io.sockets.adapter.rooms.get(chatRoom(chatId));
+  if (!roomSockets) return;
+
+  let userB64: string | undefined;
+  let chatB64: string | undefined;
+  let legacyPayload: { chatId: string; userId: string } | undefined;
+
+  for (const socketId of roomSockets) {
+    if (socketId === senderSocket.id) continue;
+    const target = io.sockets.sockets.get(socketId);
+    if (!target) continue;
+    if (isWireV2Socket(target)) {
+      userB64 ??= uuidToB64(userId);
+      const alias = getChatAlias(target, chatId);
+      const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
+      target.emit(wireEvent, [chatRef, userB64]);
+    } else {
+      legacyPayload ??= { chatId, userId };
+      target.emit(legacyEvent, legacyPayload);
+    }
+  }
+};
+
 export const attachSocketServer = (server: HttpServer) => {
   io = new Server(server, {
     cors: {
@@ -58,10 +205,16 @@ export const attachSocketServer = (server: HttpServer) => {
       credentials: true,
     },
     perMessageDeflate: {
-      threshold: 512,
+      threshold: 128,
     },
-    pingInterval: 25_000,
+    pingInterval: 45_000,
     pingTimeout: 20_000,
+  });
+
+  server.once("close", () => {
+    for (const timer of offlineTimers.values()) clearTimeout(timer);
+    offlineTimers.clear();
+    onlineSocketCounts.clear();
   });
 
   io.use((socket, next) => {
@@ -78,82 +231,199 @@ export const attachSocketServer = (server: HttpServer) => {
 
   io.on("connection", (socket) => {
     const user = socket.data.user as { id: string; email: string };
+    const authW = socket.handshake.auth?.w;
+    const queryW = socket.handshake.query?.w;
+    const wireV2 = authW === 2 || authW === "2" || queryW === "2";
+    socket.data.wireVersion = wireV2 ? WIRE_VERSION : 1;
+
     socket.join(userRoom(user.id));
 
     // Register all event listeners synchronously before any async I/O so immediate emits are never dropped
-    socket.on("chat:join", async (payload, ack) => {
-      try {
-        const { chatId } = chatIdSchema.parse(payload);
-        await assertChatMember(chatId, user.id);
-        socket.join(chatRoom(chatId));
-        joinedChats(socket).add(chatId);
-        ack?.({ ok: true });
-      } catch {
-        ack?.({ ok: false, message: "Unable to join chat" });
-      }
-    });
+    if (wireV2) {
+      socket.on(WIRE_EVENT.CHAT_JOIN, async (payload, ack) => {
+        try {
+          const rawRef = Array.isArray(payload) ? payload[0] : payload;
+          if (typeof rawRef !== "string") throw new Error("Invalid chatId");
+          const chatId = b64ToUuid(rawRef);
+          chatIdSchema.parse({ chatId });
+          await assertChatMember(chatId, user.id);
+          socket.join(chatRoom(chatId));
+          joinedChats(socket).add(chatId);
+          if (typeof ack === "function") {
+            const aliasId = getOrCreateChatAlias(socket, chatId);
+            ack([1, aliasId]);
+          }
+        } catch {
+          if (typeof ack === "function") ack([0, "Unable to join chat"]);
+        }
+      });
 
-    socket.on("chat:leave", (payload) => {
-      const result = chatIdSchema.safeParse(payload);
-      if (!result.success) return;
-      socket.leave(chatRoom(result.data.chatId));
-      joinedChats(socket).delete(result.data.chatId);
-    });
+      socket.on(WIRE_EVENT.CHAT_LEAVE, (payload) => {
+        const rawRef = Array.isArray(payload) ? payload[0] : payload;
+        const chatId = resolveChatRef(socket, rawRef);
+        if (!chatId || !chatIdSchema.safeParse({ chatId }).success) return;
+        socket.leave(chatRoom(chatId));
+        joinedChats(socket).delete(chatId);
+      });
 
-    socket.on("typing:start", (payload) => {
-      try {
-        const { chatId } = chatIdSchema.parse(payload);
-        assertJoinedChat(socket, chatId);
-        socket
-          .to(chatRoom(chatId))
-          .emit("typing:start", { chatId, userId: user.id });
-      } catch {
-        socket.emit("sync:needed", { reason: "chat-membership" });
-      }
-    });
+      const handleWireTyping = (
+        legacyEvent: "typing:start" | "typing:stop",
+        wireEvent: typeof WIRE_EVENT.TYPING_START | typeof WIRE_EVENT.TYPING_STOP,
+        payload: unknown,
+      ) => {
+        try {
+          const rawRef = Array.isArray(payload) ? payload[0] : payload;
+          const chatId = resolveChatRef(socket, rawRef);
+          if (!chatId) throw new Error("Unknown chat");
+          chatIdSchema.parse({ chatId });
+          assertJoinedChat(socket, chatId);
+          emitTypingToRoom(chatId, user.id, legacyEvent, wireEvent, socket);
+        } catch {
+          socket.emit(WIRE_EVENT.SYNC_NEEDED, "chat-membership");
+        }
+      };
 
-    socket.on("typing:stop", (payload) => {
-      try {
-        const { chatId } = chatIdSchema.parse(payload);
-        assertJoinedChat(socket, chatId);
-        socket
-          .to(chatRoom(chatId))
-          .emit("typing:stop", { chatId, userId: user.id });
-      } catch {
-        socket.emit("sync:needed", { reason: "chat-membership" });
-      }
-    });
+      socket.on(WIRE_EVENT.TYPING_START, (payload) => {
+        handleWireTyping("typing:start", WIRE_EVENT.TYPING_START, payload);
+      });
 
-    socket.on("message:new", async (payload, ack) => {
-      try {
-        const input = socketTextMessageSchema.parse(payload);
-        const { message, memberIds } = await sendMessageFast(user.id, input.chatId, {
-          content: input.content,
-          type: "TEXT",
-          clientMessageId: input.clientMessageId,
-        });
-        emitMessageCreated(message as any, memberIds, socket);
-        ack?.({
-          ok: true,
-          id: message.id,
-          createdAt: message.createdAt,
-          status: message.status,
-        });
-      } catch {
-        ack?.({ ok: false, message: "Message failed" });
-      }
-    });
+      socket.on(WIRE_EVENT.TYPING_STOP, (payload) => {
+        handleWireTyping("typing:stop", WIRE_EVENT.TYPING_STOP, payload);
+      });
 
-    socket.on("message:read", async (payload, ack) => {
-      try {
-        const { chatId } = chatIdSchema.parse(payload);
-        const readAt = await markChatRead(user.id, chatId);
-        emitChatRead(chatId, user.id, readAt, socket);
-        ack?.({ ok: true, readAt });
-      } catch {
-        ack?.({ ok: false });
-      }
-    });
+      const handleWireMessageSend = async (
+        payload: unknown,
+        ack?: (res: unknown) => void,
+      ) => {
+        try {
+          if (!Array.isArray(payload) || payload.length < 2) {
+            throw new Error("Invalid message payload");
+          }
+          const chatId = resolveChatRef(socket, payload[0]);
+          if (!chatId) throw new Error("Unknown chat");
+          const rawClientMsgId = payload[2];
+          const clientMessageId =
+            typeof rawClientMsgId === "string" && rawClientMsgId.length > 0
+              ? b64ToUuid(rawClientMsgId)
+              : undefined;
+          const input = socketTextMessageSchema.parse({
+            chatId,
+            content: payload[1],
+            clientMessageId,
+          });
+          const { message, memberIds } = await sendMessageFast(user.id, input.chatId, {
+            content: input.content,
+            type: "TEXT",
+            clientMessageId: input.clientMessageId,
+          });
+          emitMessageCreated(message as WireMessageLike, memberIds, socket);
+          if (typeof ack === "function") {
+            ack(encodeSendAck(message.id, message.createdAt, message.status));
+          }
+        } catch {
+          if (typeof ack === "function") ack([0, "Message failed"]);
+        }
+      };
+
+      socket.on(WIRE_EVENT.MESSAGE_SEND, handleWireMessageSend);
+      socket.on(WIRE_EVENT.MESSAGE_NEW, handleWireMessageSend);
+
+      socket.on(WIRE_EVENT.MESSAGE_READ, async (payload, ack) => {
+        try {
+          const rawRef = Array.isArray(payload) ? payload[0] : payload;
+          const chatId = resolveChatRef(socket, rawRef);
+          if (!chatId) throw new Error("Unknown chat");
+          chatIdSchema.parse({ chatId });
+          const readAt = await markChatRead(user.id, chatId);
+          emitChatRead(chatId, user.id, readAt, socket);
+          if (typeof ack === "function") ack([1, toEpochMs(readAt)]);
+        } catch {
+          if (typeof ack === "function") ack([0]);
+        }
+      });
+    } else {
+      socket.on("chat:join", async (payload, ack) => {
+        try {
+          const { chatId } = chatIdSchema.parse(payload);
+          await assertChatMember(chatId, user.id);
+          socket.join(chatRoom(chatId));
+          joinedChats(socket).add(chatId);
+          ack?.({ ok: true });
+        } catch {
+          ack?.({ ok: false, message: "Unable to join chat" });
+        }
+      });
+
+      socket.on("chat:leave", (payload) => {
+        const result = chatIdSchema.safeParse(payload);
+        if (!result.success) return;
+        socket.leave(chatRoom(result.data.chatId));
+        joinedChats(socket).delete(result.data.chatId);
+      });
+
+      socket.on("typing:start", (payload) => {
+        try {
+          const { chatId } = chatIdSchema.parse(payload);
+          assertJoinedChat(socket, chatId);
+          emitTypingToRoom(
+            chatId,
+            user.id,
+            "typing:start",
+            WIRE_EVENT.TYPING_START,
+            socket,
+          );
+        } catch {
+          socket.emit("sync:needed", { reason: "chat-membership" });
+        }
+      });
+
+      socket.on("typing:stop", (payload) => {
+        try {
+          const { chatId } = chatIdSchema.parse(payload);
+          assertJoinedChat(socket, chatId);
+          emitTypingToRoom(
+            chatId,
+            user.id,
+            "typing:stop",
+            WIRE_EVENT.TYPING_STOP,
+            socket,
+          );
+        } catch {
+          socket.emit("sync:needed", { reason: "chat-membership" });
+        }
+      });
+
+      socket.on("message:new", async (payload, ack) => {
+        try {
+          const input = socketTextMessageSchema.parse(payload);
+          const { message, memberIds } = await sendMessageFast(user.id, input.chatId, {
+            content: input.content,
+            type: "TEXT",
+            clientMessageId: input.clientMessageId,
+          });
+          emitMessageCreated(message as WireMessageLike, memberIds, socket);
+          ack?.({
+            ok: true,
+            id: message.id,
+            createdAt: message.createdAt,
+            status: message.status,
+          });
+        } catch {
+          ack?.({ ok: false, message: "Message failed" });
+        }
+      });
+
+      socket.on("message:read", async (payload, ack) => {
+        try {
+          const { chatId } = chatIdSchema.parse(payload);
+          const readAt = await markChatRead(user.id, chatId);
+          emitChatRead(chatId, user.id, readAt, socket);
+          ack?.({ ok: true, readAt });
+        } catch {
+          ack?.({ ok: false });
+        }
+      });
+    }
 
     socket.on("disconnect", () => {
       const nextCount = Math.max(0, (onlineSocketCounts.get(user.id) ?? 1) - 1);
@@ -169,11 +439,7 @@ export const attachSocketServer = (server: HttpServer) => {
         if ((onlineSocketCounts.get(user.id) ?? 0) > 0) return;
         const lastSeen = new Date();
         void persistPresence(user.id, false, lastSeen);
-        io?.emit("presence:update", {
-          userId: user.id,
-          isOnline: false,
-          lastSeen: lastSeen.toISOString(),
-        });
+        void emitPresenceToPeers(user.id, false, lastSeen);
       }, 1500);
       offlineTimers.set(user.id, timer);
     });
@@ -189,11 +455,9 @@ export const attachSocketServer = (server: HttpServer) => {
     if (prevCount === 0) {
       const now = new Date();
       void persistPresence(user.id, true, now);
-      socket.broadcast.emit("presence:update", {
-        userId: user.id,
-        isOnline: true,
-        lastSeen: now.toISOString(),
-      });
+      if (io && io.sockets.sockets.size > 1) {
+        void emitPresenceToPeers(user.id, true, now, socket);
+      }
     }
   });
 
@@ -205,30 +469,62 @@ export const attachSocketServer = (server: HttpServer) => {
 };
 
 export const emitMessageCreated = (
-  message: {
-    id: string;
-    chatId?: string;
-    senderId: string;
-    clientMessageId?: string | null;
-    status: string;
-  },
+  message: WireMessageLike,
   memberIds: string[],
   senderSocket?: Socket,
 ) => {
   if (!io || !message.chatId) return;
-  const room = chatRoom(message.chatId);
-  if (senderSocket) {
-    senderSocket.to(room).emit("message:new", message);
-  } else {
-    io.to(room).emit("message:new", message);
+  const chatId = message.chatId;
+  const room = chatRoom(chatId);
+  const roomSockets = io.sockets.adapter.rooms.get(room);
+  let chatB64: string | undefined;
+
+  if (roomSockets) {
+    for (const socketId of roomSockets) {
+      if (senderSocket && socketId === senderSocket.id) continue;
+      const target = io.sockets.sockets.get(socketId);
+      if (!target) continue;
+      if (isWireV2Socket(target)) {
+        const alias = getChatAlias(target, chatId);
+        const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
+        const targetUser = (target.data as SocketWireData).user;
+        const includeClientMsgId =
+          Boolean(message.clientMessageId) &&
+          (!senderSocket || targetUser?.id === message.senderId);
+        target.emit(
+          WIRE_EVENT.MESSAGE_NEW,
+          encodeWireMessageNew(message, chatRef, includeClientMsgId),
+        );
+      } else {
+        target.emit("message:new", message);
+      }
+    }
   }
 
-  const otherUserRooms = memberIds.map(userRoom);
-  if (otherUserRooms.length > 0) {
-    io.to(otherUserRooms).except(room).emit("chat:updated", {
-      chatId: message.chatId,
-      lastMessage: message,
-    });
+  const uniqueMemberIds = Array.from(new Set(memberIds));
+  let legacyUpdatedPayload:
+    | { chatId: string; lastMessage: WireMessageLike }
+    | undefined;
+
+  for (const memberId of uniqueMemberIds) {
+    const uRoom = io.sockets.adapter.rooms.get(userRoom(memberId));
+    if (!uRoom) continue;
+    for (const socketId of uRoom) {
+      if (roomSockets?.has(socketId)) continue;
+      const target = io.sockets.sockets.get(socketId);
+      if (!target) continue;
+      if (isWireV2Socket(target)) {
+        const alias = getChatAlias(target, chatId);
+        const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
+        target.emit(
+          WIRE_EVENT.CHAT_UPDATED,
+          encodeWireChatUpdated(message, chatRef),
+        );
+      } else {
+        legacyUpdatedPayload ??= { chatId, lastMessage: message };
+        target.emit("chat:updated", legacyUpdatedPayload);
+      }
+    }
   }
 };
 
@@ -240,10 +536,27 @@ export const emitChatRead = (
 ) => {
   if (!io) return;
   const room = chatRoom(chatId);
-  const payload = { chatId, userId, readAt };
-  if (senderSocket) {
-    senderSocket.to(room).emit("message:read", payload);
-  } else {
-    io.to(room).emit("message:read", payload);
+  const roomSockets = io.sockets.adapter.rooms.get(room);
+  if (!roomSockets) return;
+
+  let chatB64: string | undefined;
+  let userB64: string | undefined;
+  let readAtMs: number | undefined;
+  let legacyPayload: { chatId: string; userId: string; readAt: string } | undefined;
+
+  for (const socketId of roomSockets) {
+    if (senderSocket && socketId === senderSocket.id) continue;
+    const target = io.sockets.sockets.get(socketId);
+    if (!target) continue;
+    if (isWireV2Socket(target)) {
+      const alias = getChatAlias(target, chatId);
+      const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
+      userB64 ??= uuidToB64(userId);
+      readAtMs ??= toEpochMs(readAt);
+      target.emit(WIRE_EVENT.MESSAGE_READ, [chatRef, userB64, readAtMs]);
+    } else {
+      legacyPayload ??= { chatId, userId, readAt };
+      target.emit("message:read", legacyPayload);
+    }
   }
 };
