@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { UserPlus, X } from "lucide-react";
+import { UserPlus, X } from "./Icons";
 import { Avatar } from "./Avatar";
 import { apiFetch } from "../lib/api";
 import { fullName } from "../lib/time";

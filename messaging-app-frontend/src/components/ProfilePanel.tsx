@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Camera, Check } from "lucide-react";
+import { Camera, Check } from "./Icons";
 import { Avatar } from "./Avatar";
 import { apiFetch } from "../lib/api";
 import { fullName } from "../lib/time";
