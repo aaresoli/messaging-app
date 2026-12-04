@@ -3,8 +3,8 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
-} from "@tanstack/react-query";
-import { useVirtualizer } from "@tanstack/react-virtual";
+} from "../lib/query";
+import { useVirtualizer } from "../lib/virtual";
 import {
   FormEvent,
   Suspense,
@@ -1027,14 +1027,14 @@ function ChatPane({
     [messages],
   );
 
-  const initialOffsetRef = useRef(messages.length * 78);
+  const [initialOffset] = useState(() => messages.length * 78);
 
   const virtualizer = useVirtualizer({
     count: messages.length,
     getScrollElement,
     estimateSize,
     getItemKey,
-    initialOffset: initialOffsetRef.current,
+    initialOffset,
     overscan: 4,
   });
 

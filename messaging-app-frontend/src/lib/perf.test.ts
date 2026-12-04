@@ -1,4 +1,11 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+} from "./query";
+import { useVirtualizer } from "./virtual";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,7 +57,7 @@ const mockSocketState = vi.hoisted(() => {
   return { handlers, ioHandlers, emit, disconnect, socket };
 });
 
-vi.mock("socket.io-client", () => ({
+vi.mock("../lib/socketClient", () => ({
   io: vi.fn(() => mockSocketState.socket),
 }));
 
@@ -259,5 +266,191 @@ describe("frontend performance helpers", () => {
     expect(
       mockSocketState.emit.mock.calls.filter(([ev]) => ev === WIRE_EVENT.MESSAGE_READ),
     ).toEqual([[WIRE_EVENT.MESSAGE_READ, 0]]);
+  });
+});
+
+describe("lean zero-dep runtime replacements", () => {
+  it("hydrates fresh QueryClient cache without refetching and supports infinite/mutation flows", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { staleTime: 20_000, retry: 0 } },
+    });
+    client.setQueryData(["chats"], [{ id: "c1" }]);
+    // Returning undefined from updater must leave cache intact
+    client.setQueryData(["chats"], () => undefined);
+    expect(client.getQueryData(["chats"])).toEqual([{ id: "c1" }]);
+
+    const chatsFn = vi.fn(async () => [{ id: "c2" }]);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+
+    const { result } = renderHook(
+      () => useQuery({ queryKey: ["chats"], queryFn: chatsFn }),
+      { wrapper },
+    );
+    expect(result.current.data).toEqual([{ id: "c1" }]);
+    expect(chatsFn).not.toHaveBeenCalled();
+
+    // invalidateQueries marks stale and triggers refetch
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["chats"] });
+    });
+    await vi.waitFor(() => {
+      expect(result.current.data).toEqual([{ id: "c2" }]);
+    });
+    expect(chatsFn).toHaveBeenCalledTimes(1);
+
+    // Infinite query pagination
+    const pageFn = vi.fn(async ({ pageParam }: { pageParam: string | null }) => ({
+      items: [pageParam ?? "p1"],
+      nextCursor: pageParam === null ? "c2" : null,
+    }));
+    const inf = renderHook(
+      () =>
+        useInfiniteQuery({
+          queryKey: ["msgs"],
+          initialPageParam: null as string | null,
+          queryFn: pageFn,
+          getNextPageParam: (p) => p.nextCursor,
+        }),
+      { wrapper },
+    );
+    await vi.waitFor(() => {
+      expect(inf.result.current.data?.pages).toHaveLength(1);
+    });
+    expect(inf.result.current.hasNextPage).toBe(true);
+    await act(async () => {
+      await inf.result.current.fetchNextPage();
+    });
+    expect(inf.result.current.data?.pages.map((p) => p.items[0])).toEqual(["p1", "c2"]);
+    expect(inf.result.current.hasNextPage).toBe(false);
+
+    // Mutation
+    const onSuccess = vi.fn();
+    const mut = renderHook(
+      () =>
+        useMutation({
+          mutationFn: async (v: string) => v.toUpperCase(),
+          onSuccess,
+        }),
+      { wrapper },
+    );
+    await act(async () => {
+      await mut.result.current.mutateAsync("ok");
+    });
+    expect(onSuccess).toHaveBeenCalledWith("OK", "ok");
+  });
+
+  it("virtualizes large lists around initialOffset and handles empty lists", () => {
+    const empty = renderHook(() =>
+      useVirtualizer({
+        count: 0,
+        getScrollElement: () => null,
+        estimateSize: () => 50,
+        getItemKey: (i) => i,
+      }),
+    );
+    expect(empty.result.current.getTotalSize()).toBe(0);
+    expect(empty.result.current.getVirtualItems()).toEqual([]);
+
+    const { result } = renderHook(() =>
+      useVirtualizer({
+        count: 100,
+        getScrollElement: () => null,
+        estimateSize: () => 50,
+        getItemKey: (i) => `k-${i}`,
+        initialOffset: 2500,
+        overscan: 2,
+      }),
+    );
+    expect(result.current.getTotalSize()).toBe(5000);
+    const items = result.current.getVirtualItems();
+    expect(items[0].index).toBe(48);
+    expect(items[0].start).toBe(2400);
+    expect(items[items.length - 1].index).toBe(63);
+  });
+
+  it("handles Engine.IO v4 / Socket.IO v4 handshake, ping/pong, events, acks, and errors", async () => {
+    const { Socket } = await vi.importActual<typeof import("./socketClient")>(
+      "./socketClient",
+    );
+    const sent: string[] = [];
+    let latestWs: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((ev: { data: string }) => void) | null;
+      onerror: (() => void) | null;
+      onclose: (() => void) | null;
+      send: (data: string) => void;
+      close: () => void;
+    } | null = null;
+
+    class MockWebSocket {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      url: string;
+      constructor(url: string) {
+        this.url = url;
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        latestWs = this;
+      }
+      send(data: string) {
+        sent.push(data);
+      }
+      close() {
+        this.readyState = 3;
+        this.onclose?.();
+      }
+    }
+
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    try {
+      const sock = new Socket("http://localhost:3000", {
+        auth: { w: 2 },
+        reconnection: false,
+      });
+      const onConnect = vi.fn();
+      const onMsg = vi.fn();
+      const onErr = vi.fn();
+      const onAck = vi.fn();
+      sock.on("connect", onConnect);
+      sock.on("mn", onMsg);
+      sock.on("connect_error", onErr);
+
+      expect(latestWs).not.toBeNull();
+      latestWs!.onopen?.();
+      latestWs!.onmessage?.({
+        data: '0{"sid":"s1","pingInterval":45000,"pingTimeout":20000}',
+      });
+      expect(sent).toContain('40{"w":2}');
+
+      latestWs!.onmessage?.({ data: '40{"sid":"s2"}' });
+      expect(sock.connected).toBe(true);
+      expect(onConnect).toHaveBeenCalledTimes(1);
+
+      latestWs!.onmessage?.({ data: "2" });
+      expect(sent).toContain("3");
+
+      sock.emit("ms", [0, "hi"], onAck);
+      expect(sent).toContain('420["ms",[0,"hi"]]');
+      latestWs!.onmessage?.({ data: '430[[1,"id1",100]]' });
+      expect(onAck).toHaveBeenCalledWith([1, "id1", 100]);
+
+      latestWs!.onmessage?.({ data: '42["mn",["id1",0,"u1","hi",100,0]]' });
+      expect(onMsg).toHaveBeenCalledWith(["id1", 0, "u1", "hi", 100, 0]);
+
+      latestWs!.onmessage?.({ data: '44{"message":"Unauthorized"}' });
+      expect(onErr).toHaveBeenCalledWith(expect.objectContaining({ message: "Unauthorized" }));
+
+      sock.disconnect();
+      expect(sent).toContain("41");
+      expect(sock.connected).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
