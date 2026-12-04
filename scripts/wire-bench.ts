@@ -34,6 +34,9 @@ const hasHttpWire3Module =
 const hasHttpWire2Module =
   fs.existsSync(path.join(BACKEND_DIR, "src/wire/httpWire.ts")) ||
   fs.existsSync(path.join(FRONTEND_DIR, "src/lib/httpWire.ts"));
+const hasSocketWire3Module =
+  fs.existsSync(path.join(BACKEND_DIR, "src/realtime/binaryParser.ts")) ||
+  fs.existsSync(path.join(FRONTEND_DIR, "src/lib/socketBinaryParser.ts"));
 const hasSocketWire2Module =
   fs.existsSync(path.join(BACKEND_DIR, "src/realtime/socketWire.ts")) ||
   fs.existsSync(path.join(FRONTEND_DIR, "src/lib/socketWire.ts"));
@@ -49,10 +52,27 @@ const HTTP_WIRE_VERSION: 1 | 2 | 3 = FORCE_WIRE1
         : hasHttpWire2Module
           ? 2
           : 1;
+const SOCKET_WIRE_VERSION: 1 | 2 | 3 = FORCE_WIRE1
+  ? 1
+  : FORCE_WIRE2
+    ? 2
+    : FORCE_WIRE3
+      ? hasSocketWire3Module
+        ? 3
+        : 2
+      : hasSocketWire3Module
+        ? 3
+        : hasSocketWire2Module
+          ? 2
+          : 1;
 const HTTP_WIRE2 = HTTP_WIRE_VERSION >= 2;
-const SOCKET_WIRE2 = FORCE_WIRE1 ? false : FORCE_WIRE2 || FORCE_WIRE3 || hasSocketWire2Module;
+const SOCKET_WIRE2 = SOCKET_WIRE_VERSION >= 2;
 const WIRE_MODE: "baseline" | "wire2" | "wire3" =
-  HTTP_WIRE_VERSION === 3 ? "wire3" : HTTP_WIRE2 || SOCKET_WIRE2 ? "wire2" : "baseline";
+  HTTP_WIRE_VERSION === 3 || SOCKET_WIRE_VERSION === 3
+    ? "wire3"
+    : HTTP_WIRE2 || SOCKET_WIRE2
+      ? "wire2"
+      : "baseline";
 
 const logVerbose = (...parts: unknown[]) => {
   if (VERBOSE) console.error("[wire-bench]", ...parts);
@@ -1239,6 +1259,7 @@ async function runSocketWorkload(
   createAccessToken: (user: { id: string; email: string }) => string,
   accessCookieName: string,
   socketWireCodec: any | null,
+  hybridSocketParser: any | null,
 ) {
   const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -1250,7 +1271,15 @@ async function runSocketWorkload(
       extraHeaders: {
         cookie: `${accessCookieName}=${token}`,
       },
-      ...(SOCKET_WIRE2 ? { auth: { w: 2 }, query: { w: "2" } } : {}),
+      ...(SOCKET_WIRE_VERSION === 3
+        ? {
+            ...(hybridSocketParser ? { parser: hybridSocketParser } : {}),
+            auth: { w: 3 },
+            query: { w: "3" },
+          }
+        : SOCKET_WIRE_VERSION === 2
+          ? { auth: { w: 2 }, query: { w: "2" } }
+          : {}),
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -1529,6 +1558,28 @@ async function main() {
     }
   }
 
+  let hybridSocketParser: any = null;
+  if (SOCKET_WIRE_VERSION === 3) {
+    const backendBinaryParserPath = path.join(BACKEND_DIR, "src/realtime/binaryParser.ts");
+    const frontendBinaryParserPath = path.join(FRONTEND_DIR, "src/lib/socketBinaryParser.ts");
+    const parserPath = fs.existsSync(backendBinaryParserPath)
+      ? backendBinaryParserPath
+      : fs.existsSync(frontendBinaryParserPath)
+        ? frontendBinaryParserPath
+        : null;
+    if (parserPath) {
+      const mod = (await import(pathToFileURL(parserPath).href)) as Record<string, any>;
+      hybridSocketParser =
+        mod.clientParser ??
+        mod.parser ??
+        mod.hybridSocketParser ??
+        (typeof mod.createHybridParser === "function" ? mod.createHybridParser() : null) ??
+        (mod.Encoder && mod.Decoder ? { Encoder: mod.Encoder, Decoder: mod.Decoder } : null) ??
+        mod.default ??
+        null;
+    }
+  }
+
   const app = createApp();
   const server = http.createServer(app);
   const tracker = createTcpByteTracker(server);
@@ -1561,6 +1612,7 @@ async function main() {
       createAccessToken,
       ACCESS_COOKIE,
       socketWireCodec,
+      hybridSocketParser,
     );
   } finally {
     io?.close();
