@@ -1,6 +1,7 @@
 import type { Message } from "../types";
 
 export const WIRE_VERSION = 2;
+export const WIRE_BINARY_VERSION = 3;
 
 export const WIRE_EVENT = {
   CHAT_JOIN: "cj",
@@ -374,17 +375,45 @@ export const decodeWirePresence = (
   };
 };
 
+function makeSessionPrefix(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(4);
+    crypto.getRandomValues(bytes);
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) {
+      out += B64_ALPHABET[bytes[i] & 63];
+    }
+    return out;
+  }
+  return Math.random().toString(36).slice(2, 6).padEnd(4, "0");
+}
+
 export const createWireClientSession = () => {
   const chatToAlias = new Map<string, number>();
   const aliasToChat = new Map<number, string>();
   const aliasToUser = new Map<number, string>();
+  const shortClientIds = new Map<string, string>();
+  let sessionPrefix = makeSessionPrefix();
+  let clientMsgSeq = 0;
   let t0Ms: number | null = null;
 
   const reset = () => {
     chatToAlias.clear();
     aliasToChat.clear();
     aliasToUser.clear();
+    shortClientIds.clear();
+    sessionPrefix = makeSessionPrefix();
+    clientMsgSeq = 0;
     t0Ms = null;
+  };
+
+  const shortenClientMessageId = (clientMessageId: string): string => {
+    const existing = shortClientIds.get(clientMessageId);
+    if (existing) return existing;
+    const shortId = `${sessionPrefix}${clientMsgSeq.toString(36)}`;
+    clientMsgSeq += 1;
+    shortClientIds.set(clientMessageId, shortId);
+    return shortId;
   };
 
   const applyJoinAck = (chatId: string, ack: unknown) => {
@@ -420,12 +449,18 @@ export const createWireClientSession = () => {
   return {
     reset,
     getT0Ms: () => t0Ms,
+    shortenClientMessageId,
     encodeChatRef: (chatId: string) => encodeChatRef(chatId, chatToAlias),
     encodeSendMessage: (
       chatId: string,
       content: string,
       clientMessageId?: string,
-    ) => encodeWireSendMessage(chatId, content, clientMessageId, chatToAlias),
+    ) => {
+      const chatRef = encodeChatRef(chatId, chatToAlias);
+      return clientMessageId
+        ? ([chatRef, content, shortenClientMessageId(clientMessageId)] as const)
+        : ([chatRef, content] as const);
+    },
     applyJoinAck,
     decodeSendAck: (ack: unknown) => decodeSendAck(ack, t0Ms),
     decodeMessageNew: (tuple: WireMessageNewTuple) =>

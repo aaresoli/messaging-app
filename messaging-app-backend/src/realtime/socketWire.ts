@@ -1,4 +1,5 @@
 export const WIRE_VERSION = 2;
+export const WIRE_BINARY_VERSION = 3;
 
 export const WIRE_EVENT = {
   CHAT_JOIN: "cj",
