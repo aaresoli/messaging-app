@@ -16,6 +16,7 @@ import {
   startGroupChat,
 } from "../services/chat.service.js";
 import { emitChatRead, emitMessageCreated } from "../realtime/socket.js";
+import { encodeWireChats, encodeWireMessages, wantsWireV2 } from "../wire/httpWire.js";
 
 export const chatRouter = Router();
 
@@ -24,6 +25,10 @@ chatRouter.use(requireAuth);
 chatRouter.get("/chats", async (req, res) => {
   const user = getCurrentUser(req);
   const result = await listChats(user.id);
+  if (wantsWireV2(req.headers)) {
+    res.setHeader("X-Wire", "2");
+    return res.json(encodeWireChats(result));
+  }
   res.json(result);
 });
 
@@ -45,7 +50,12 @@ chatRouter.get("/chats/:chatId/messages", async (req, res) => {
   const user = getCurrentUser(req);
   const query = messagesQuerySchema.parse(req.query);
   const chatId = String(req.params.chatId);
-  const result = await getMessages(user.id, chatId, query);
+  const omitSenders = req.query.senders === "0" || req.query.omitSenders === "1";
+  const result = await getMessages(user.id, chatId, { ...query, omitSenders });
+  if (wantsWireV2(req.headers)) {
+    res.setHeader("X-Wire", "2");
+    return res.json(encodeWireMessages(result));
+  }
   res.json(result);
 });
 

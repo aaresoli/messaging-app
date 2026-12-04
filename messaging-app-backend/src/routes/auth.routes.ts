@@ -12,6 +12,7 @@ import { requireAuth } from "../middleware/auth.js";
 import { loginSchema, registerSchema } from "../schemas.js";
 import { getUserById, loginUser, registerUser } from "../services/auth.service.js";
 import { getBootstrapChatsAndMessages } from "../services/chat.service.js";
+import { encodeWireBootstrap, wantsWireV2 } from "../wire/httpWire.js";
 
 export const authRouter = Router();
 
@@ -88,7 +89,13 @@ authRouter.get("/bootstrap", async (req, res) => {
     }
   }
 
+  const wireV2 = wantsWireV2(req.headers);
+
   if (!authUser) {
+    if (wireV2) {
+      res.setHeader("X-Wire", "2");
+      return res.json(encodeWireBootstrap({ authenticated: false, csrfToken }));
+    }
     return res.json({ authenticated: false, csrfToken });
   }
 
@@ -102,16 +109,27 @@ authRouter.get("/bootstrap", async (req, res) => {
       setAuthCookies(res, user);
     }
 
-    return res.json({
-      authenticated: true,
+    const payload = {
+      authenticated: true as const,
       csrfToken,
       user,
       chats: bootData.chats,
       users: bootData.users,
       activeChatId: bootData.activeChatId,
       activeMessages: bootData.activeMessages,
-    });
+    };
+
+    if (wireV2) {
+      res.setHeader("X-Wire", "2");
+      return res.json(encodeWireBootstrap(payload));
+    }
+
+    return res.json(payload);
   } catch {
+    if (wireV2) {
+      res.setHeader("X-Wire", "2");
+      return res.json(encodeWireBootstrap({ authenticated: false, csrfToken }));
+    }
     return res.json({ authenticated: false, csrfToken });
   }
 });

@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { apiFetch, consumeBootstrap } from "../lib/api";
+import { apiFetch, clearApiCache, consumeBootstrap } from "../lib/api";
 import type { User } from "../types";
 
 type AuthContextValue = {
@@ -93,6 +93,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const logout = useCallback(async () => {
     await apiFetch<void>("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    clearApiCache();
     queryClient.clear();
     setUser(null);
   }, [queryClient]);

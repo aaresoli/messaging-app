@@ -1,11 +1,11 @@
 import zlib from "node:zlib";
 import type { NextFunction, Request, Response } from "express";
 
-const COMPRESS_THRESHOLD = 256;
+const COMPRESS_THRESHOLD = 64;
 
 const brotliOptions = {
   params: {
-    [zlib.constants.BROTLI_PARAM_QUALITY]: 3,
+    [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
     [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
   },
 };
@@ -27,6 +27,18 @@ const fastWeakEtag = (buf: Buffer): string => {
   return `W/"${buf.length.toString(36)}-${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}"`;
 };
 
+const matchesIfNoneMatch = (header: string | string[] | undefined, etag: string): boolean => {
+  if (!header) return false;
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  if (raw === etag || raw === "*") return true;
+  if (!raw.includes(",")) return raw.trim() === etag;
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (trimmed === etag || trimmed === "*") return true;
+  }
+  return false;
+};
+
 const negotiateEncoding = (acceptEncoding: string | undefined): "br" | "gzip" | "deflate" | null => {
   if (!acceptEncoding) return null;
   if (acceptEncoding.includes("br")) return "br";
@@ -40,10 +52,6 @@ const negotiateEncoding = (acceptEncoding: string | undefined): "br" | "gzip" | 
  */
 export const compressJsonMiddleware = (req: Request, res: Response, next: NextFunction) => {
   res.json = ((body: unknown) => {
-    if (!res.getHeader("Content-Type")) {
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-    }
-
     const json = JSON.stringify(body);
     if (json === undefined) {
       return res.end();
@@ -57,12 +65,16 @@ export const compressJsonMiddleware = (req: Request, res: Response, next: NextFu
       if (!res.getHeader("Cache-Control")) {
         res.setHeader("Cache-Control", "private, no-cache");
       }
-      const ifNoneMatch = req.headers["if-none-match"];
-      if (ifNoneMatch === etag) {
+      if (matchesIfNoneMatch(req.headers["if-none-match"], etag)) {
         res.statusCode = 304;
         res.removeHeader("Content-Length");
+        res.removeHeader("Content-Type");
         return res.end();
       }
+    }
+
+    if (!res.getHeader("Content-Type")) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
     }
 
     if (req.method === "HEAD" || rawBuf.length < COMPRESS_THRESHOLD || res.getHeader("Content-Encoding")) {

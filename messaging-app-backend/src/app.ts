@@ -1,7 +1,7 @@
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
-import rateLimit from "express-rate-limit";
+import rateLimit, { type RateLimitExceededEventHandler } from "express-rate-limit";
 import helmet from "helmet";
 import { ensureCsrfCookie, csrfProtection } from "./auth/csrf.js";
 import { allowedOrigins, env } from "./config/env.js";
@@ -17,7 +17,15 @@ export const createApp = () => {
   const app = express();
 
   app.set("trust proxy", 1);
-  app.use(helmet());
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      xDnsPrefetchControl: false,
+      xDownloadOptions: false,
+      xPermittedCrossDomainPolicies: false,
+      originAgentCluster: false,
+    }),
+  );
   app.use(
     cors({
       origin: (origin, callback) => {
@@ -26,6 +34,8 @@ export const createApp = () => {
         callback(new Error("Not allowed by CORS"));
       },
       credentials: true,
+      exposedHeaders: ["ETag", "X-Wire"],
+      maxAge: 86400,
     }),
   );
   app.use(compressJsonMiddleware);
@@ -51,23 +61,35 @@ export const createApp = () => {
     });
   }
 
+  const rateLimitHandler: RateLimitExceededEventHandler = (
+    _req,
+    res,
+    _next,
+    options,
+  ) => {
+    res.setHeader("Retry-After", String(Math.ceil(options.windowMs / 1000)));
+    res.status(options.statusCode).send(options.message);
+  };
+
   app.use(
     rateLimit({
       windowMs: 15 * 60 * 1000,
       limit: env.NODE_ENV === "test" ? 1000 : 300,
-      standardHeaders: true,
+      standardHeaders: false,
       legacyHeaders: false,
+      handler: rateLimitHandler,
     }),
   );
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: env.NODE_ENV === "test" ? 1000 : 20,
-    standardHeaders: true,
+    standardHeaders: false,
     legacyHeaders: false,
     message: {
       message: "Too many authentication attempts, please try again later",
       code: "AUTH_RATE_LIMITED",
     },
+    handler: rateLimitHandler,
   });
   app.use(ensureCsrfCookie);
   app.use(csrfProtection);
