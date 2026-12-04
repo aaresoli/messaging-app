@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import { env } from "../config/env.js";
 import { AppError } from "../errors.js";
+import { setCompactCookie } from "./tokens.js";
 
 export const CSRF_COOKIE = "mc";
 export const CSRF_COOKIE_PATH = "/api";
@@ -32,12 +33,12 @@ export const isValidCsrfToken = (token: string | undefined) => {
 
 export const setCsrfCookie = (res: Response) => {
   const token = createToken();
-  res.cookie(CSRF_COOKIE, token, {
+  setCompactCookie(res, CSRF_COOKIE, token, {
     httpOnly: false,
     secure: env.NODE_ENV === "production",
     sameSite: env.NODE_ENV === "production" ? "none" : "lax",
     path: CSRF_COOKIE_PATH,
-    maxAge: 24 * 60 * 60 * 1000,
+    maxAge: 24 * 60 * 60,
   });
   return token;
 };

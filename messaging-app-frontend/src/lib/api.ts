@@ -1,5 +1,4 @@
 import type { BootstrapResponse, Chat, Message, User, UsersMap } from "../types";
-import { decodeWirePayload } from "./httpWire";
 import { decodeWire3 } from "./httpWire3";
 
 export const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
@@ -140,7 +139,16 @@ const decodeResponsePayload = async <T>(response: Response): Promise<T> => {
     return decodeWire3<T>(buf);
   }
   const raw = await response.json();
-  return decodeWirePayload<T>(raw);
+  if (
+    raw !== null &&
+    typeof raw === "object" &&
+    (raw as { w?: unknown }).w === 2 &&
+    typeof (raw as { k?: unknown }).k === "string"
+  ) {
+    const { decodeWirePayload } = await import("./httpWire");
+    return decodeWirePayload<T>(raw);
+  }
+  return raw as T;
 };
 
 export const fetchBootstrap = async (): Promise<BootstrapResponse> => {

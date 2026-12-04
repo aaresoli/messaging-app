@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { serialize as serializeCookie, type SerializeOptions } from "cookie";
 import type { Response } from "express";
 import { cookieOptions, env } from "../config/env.js";
 import { AppError } from "../errors.js";
@@ -88,23 +89,46 @@ export const verifyAccessToken = (token: string) =>
 export const verifyRefreshToken = (token: string) =>
   verifyToken(token, env.JWT_REFRESH_SECRET, "refresh");
 
-const refreshCookieOptions = {
-  ...cookieOptions,
-  path: REFRESH_COOKIE_PATH,
-} as const;
+const appendSetCookie = (res: Response, serialized: string) => {
+  const existing = res.getHeader("Set-Cookie");
+  if (!existing) {
+    res.setHeader("Set-Cookie", serialized);
+    return;
+  }
+  const list = Array.isArray(existing) ? existing.map(String) : [String(existing)];
+  list.push(serialized);
+  res.setHeader("Set-Cookie", list);
+};
+
+export const setCompactCookie = (
+  res: Response,
+  name: string,
+  value: string,
+  options: SerializeOptions,
+) => {
+  appendSetCookie(res, serializeCookie(name, value, options));
+};
 
 export const setAuthCookies = (res: Response, user: AuthUser) => {
-  res.cookie(ACCESS_COOKIE, createAccessToken(user), {
+  setCompactCookie(res, ACCESS_COOKIE, createAccessToken(user), {
     ...cookieOptions,
-    maxAge: ACCESS_TTL_SEC * 1000,
+    maxAge: ACCESS_TTL_SEC,
   });
-  res.cookie(REFRESH_COOKIE, createRefreshToken(user), {
-    ...refreshCookieOptions,
-    maxAge: REFRESH_TTL_SEC * 1000,
+  setCompactCookie(res, REFRESH_COOKIE, createRefreshToken(user), {
+    ...cookieOptions,
+    path: REFRESH_COOKIE_PATH,
+    maxAge: REFRESH_TTL_SEC,
   });
 };
 
 export const clearAuthCookies = (res: Response) => {
-  res.clearCookie(ACCESS_COOKIE, cookieOptions);
-  res.clearCookie(REFRESH_COOKIE, refreshCookieOptions);
+  setCompactCookie(res, ACCESS_COOKIE, "", {
+    ...cookieOptions,
+    maxAge: 0,
+  });
+  setCompactCookie(res, REFRESH_COOKIE, "", {
+    ...cookieOptions,
+    path: REFRESH_COOKIE_PATH,
+    maxAge: 0,
+  });
 };

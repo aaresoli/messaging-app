@@ -53,7 +53,11 @@ export const sendCompressedBuffer = (
   rawBuf: Buffer,
   defaultContentType: string,
 ) => {
-  if ((req.method === "GET" || req.method === "HEAD") && res.statusCode === 200) {
+  if (
+    !res.locals?.skipEtag &&
+    (req.method === "GET" || req.method === "HEAD") &&
+    res.statusCode === 200
+  ) {
     const etag = fastWeakEtag(rawBuf);
     res.setHeader("ETag", etag);
     if (matchesIfNoneMatch(req.headers["if-none-match"], etag)) {

@@ -214,4 +214,17 @@ describe("frontend http wire codec and api cache", () => {
       status: "SENT",
     });
   });
+
+  it("lazy-loads legacy httpWire decoder only when w === 2 JSON is returned", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ w: 2, k: "b", a: 0, csrf: "legacy-csrf" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const boot = await fetchBootstrap();
+    expect(boot).toEqual({ authenticated: false, csrfToken: "legacy-csrf" });
+  });
 });
