@@ -26,7 +26,11 @@ const VERBOSE = args.has("--verbose");
 const NO_BUILD = args.has("--no-build");
 const FORCE_WIRE1 = args.has("--wire1") || args.has("--baseline");
 const FORCE_WIRE2 = args.has("--wire2");
+const FORCE_WIRE3 = args.has("--wire3");
 
+const hasHttpWire3Module =
+  fs.existsSync(path.join(BACKEND_DIR, "src/wire/httpWire3.ts")) ||
+  fs.existsSync(path.join(FRONTEND_DIR, "src/lib/httpWire3.ts"));
 const hasHttpWire2Module =
   fs.existsSync(path.join(BACKEND_DIR, "src/wire/httpWire.ts")) ||
   fs.existsSync(path.join(FRONTEND_DIR, "src/lib/httpWire.ts"));
@@ -34,9 +38,21 @@ const hasSocketWire2Module =
   fs.existsSync(path.join(BACKEND_DIR, "src/realtime/socketWire.ts")) ||
   fs.existsSync(path.join(FRONTEND_DIR, "src/lib/socketWire.ts"));
 
-const HTTP_WIRE2 = FORCE_WIRE1 ? false : FORCE_WIRE2 || hasHttpWire2Module;
-const SOCKET_WIRE2 = FORCE_WIRE1 ? false : FORCE_WIRE2 || hasSocketWire2Module;
-const WIRE_MODE: "baseline" | "wire2" = HTTP_WIRE2 || SOCKET_WIRE2 ? "wire2" : "baseline";
+const HTTP_WIRE_VERSION: 1 | 2 | 3 = FORCE_WIRE1
+  ? 1
+  : FORCE_WIRE3
+    ? 3
+    : FORCE_WIRE2
+      ? 2
+      : hasHttpWire3Module
+        ? 3
+        : hasHttpWire2Module
+          ? 2
+          : 1;
+const HTTP_WIRE2 = HTTP_WIRE_VERSION >= 2;
+const SOCKET_WIRE2 = FORCE_WIRE1 ? false : FORCE_WIRE2 || FORCE_WIRE3 || hasSocketWire2Module;
+const WIRE_MODE: "baseline" | "wire2" | "wire3" =
+  HTTP_WIRE_VERSION === 3 ? "wire3" : HTTP_WIRE2 || SOCKET_WIRE2 ? "wire2" : "baseline";
 
 const logVerbose = (...parts: unknown[]) => {
   if (VERBOSE) console.error("[wire-bench]", ...parts);
@@ -944,7 +960,9 @@ async function runHttpWorkload(
   port: number,
   tracker: ReturnType<typeof createTcpByteTracker>,
   chatId: string,
+  csrfCookieName: string,
   decodeWire2Fn: ((payload: any) => any) | null,
+  decodeWire3Fn: ((bytes: Uint8Array) => any) | null,
 ) {
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   const jar = new BrowserCookieJar();
@@ -958,7 +976,11 @@ async function runHttpWorkload(
   ) => {
     const headers: Record<string, string> = {
       "accept-encoding": "br, gzip, deflate",
-      ...(HTTP_WIRE2 ? { "x-wire": "2" } : {}),
+      ...(HTTP_WIRE_VERSION === 3
+        ? { "x-wire": "3" }
+        : HTTP_WIRE_VERSION === 2
+          ? { "x-wire": "2" }
+          : {}),
       ...opts.extraHeaders,
     };
 
@@ -973,7 +995,7 @@ async function runHttpWorkload(
     }
 
     if (!["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())) {
-      const csrf = jar.getValue("messaging_csrf", reqPath);
+      const csrf = jar.getValue(csrfCookieName, reqPath);
       if (csrf) headers["x-csrf-token"] = decodeURIComponent(csrf);
     }
 
@@ -1040,7 +1062,17 @@ async function runHttpWorkload(
     };
 
     let parsed: any = null;
-    if (decompressed.length > 0 && response.headers["content-type"]?.includes("application/json")) {
+    const contentType = String(response.headers["content-type"] ?? "");
+    if (
+      decompressed.length > 0 &&
+      HTTP_WIRE_VERSION >= 3 &&
+      decodeWire3Fn &&
+      (contentType.includes("application/x-w3") || response.headers["x-wire"] === "3")
+    ) {
+      parsed = decodeWire3Fn(
+        new Uint8Array(decompressed.buffer, decompressed.byteOffset, decompressed.byteLength),
+      );
+    } else if (decompressed.length > 0 && contentType.includes("application/json")) {
       parsed = JSON.parse(decompressed.toString("utf8"));
       if (HTTP_WIRE2 && decodeWire2Fn && (response.headers["x-wire"] === "2" || parsed?.w === 2)) {
         try {
@@ -1084,16 +1116,17 @@ async function runHttpWorkload(
   }
 
   // 5. GET /api/chats/:chatId/messages?limit=30 (page 1 + conditional 304 + page 2)
+  const sendersParam = HTTP_WIRE2 ? "&senders=0" : "";
   const msgPage1 = await requestStep(
     "messagesPage1",
     "GET",
-    `/api/chats/${chatId}/messages?limit=30`,
+    `/api/chats/${chatId}/messages?limit=30${sendersParam}`,
   );
   if (msgPage1.etag) {
     await requestStep(
       "messagesPage1Warm304",
       "GET",
-      `/api/chats/${chatId}/messages?limit=30`,
+      `/api/chats/${chatId}/messages?limit=30${sendersParam}`,
       { extraHeaders: { "if-none-match": msgPage1.etag } },
     );
   }
@@ -1105,7 +1138,7 @@ async function runHttpWorkload(
   await requestStep(
     "messagesPage2",
     "GET",
-    `/api/chats/${chatId}/messages?limit=30&cursor=${encodeURIComponent(nextCursor)}`,
+    `/api/chats/${chatId}/messages?limit=30${sendersParam}&cursor=${encodeURIComponent(nextCursor)}`,
   );
 
   // 6. GET /api/users (cold + conditional 304)
@@ -1265,8 +1298,13 @@ async function runSocketWorkload(
     await new Promise<void>((resolve, reject) => {
       sock.emit(joinEvent, payload, (ack: any) => {
         if (Array.isArray(ack)) {
-          if (ack[0] === 1 || ack[0] === true) {
+          if (ack[0] === 0 && typeof ack[1] === "string") {
+            reject(new Error(`chat:join failed: ${JSON.stringify(ack)}`));
+          } else if (ack[0] === 1 || ack[0] === true) {
             if (typeof ack[1] === "number") chatAliases.set(sock, ack[1]);
+            resolve();
+          } else if (typeof ack[0] === "number") {
+            chatAliases.set(sock, ack[0]);
             resolve();
           } else {
             reject(new Error(`chat:join failed: ${JSON.stringify(ack)}`));
@@ -1313,7 +1351,10 @@ async function runSocketWorkload(
     const unjoinedUpdatePromise = waitForEvent(s3, [chatUpdatedEvent, "chat:updated"]);
     const ackPromise = new Promise<void>((resolve, reject) => {
       s1.emit(msgNewEvent, outPayload, (ack: any) => {
-        if (Array.isArray(ack) ? ack[0] === 1 || ack[0] === true : ack?.ok) {
+        const ok = Array.isArray(ack)
+          ? ack[0] !== 0 && ack[0] !== false && ack.length > 0
+          : Boolean(ack?.ok);
+        if (ok) {
           resolve();
         } else {
           reject(new Error(`message:new ack failed: ${JSON.stringify(ack)}`));
@@ -1352,7 +1393,10 @@ async function runSocketWorkload(
     const readSeen = waitForEvent(s1, [msgReadEvent, "message:read"]);
     const ackPromise = new Promise<void>((resolve, reject) => {
       s2.emit(msgReadEvent, payload, (ack: any) => {
-        if (Array.isArray(ack) ? ack[0] === 1 || ack[0] === true : ack?.ok) {
+        const ok = Array.isArray(ack)
+          ? ack[0] !== 0 && ack[0] !== false && ack.length > 0
+          : Boolean(ack?.ok);
+        if (ok) {
           resolve();
         } else {
           reject(new Error(`message:read ack failed: ${JSON.stringify(ack)}`));
@@ -1446,11 +1490,12 @@ async function main() {
   (globalThis as unknown as { pgPool: unknown; prisma: unknown }).pgPool = mockPool;
   (globalThis as unknown as { pgPool: unknown; prisma: unknown }).prisma = mockPrisma;
 
-  const [{ createApp }, { attachSocketServer }, { ACCESS_COOKIE, createAccessToken }] =
+  const [{ createApp }, { attachSocketServer }, { ACCESS_COOKIE, createAccessToken }, { CSRF_COOKIE }] =
     await Promise.all([
       import("../messaging-app-backend/src/app.js"),
       import("../messaging-app-backend/src/realtime/socket.js"),
       import("../messaging-app-backend/src/auth/tokens.js"),
+      import("../messaging-app-backend/src/auth/csrf.js"),
     ]);
 
   let decodeHttpWire2: ((payload: any) => any) | null = null;
@@ -1458,6 +1503,19 @@ async function main() {
   if (HTTP_WIRE2 && fs.existsSync(frontendHttpWirePath)) {
     const mod = (await import(pathToFileURL(frontendHttpWirePath).href)) as Record<string, any>;
     decodeHttpWire2 = mod.decodeWirePayload ?? mod.default ?? null;
+  }
+
+  let decodeHttpWire3: ((bytes: Uint8Array) => any) | null = null;
+  const frontendHttpWire3Path = path.join(FRONTEND_DIR, "src/lib/httpWire3.ts");
+  if (HTTP_WIRE_VERSION >= 3 && fs.existsSync(frontendHttpWire3Path)) {
+    const mod = (await import(pathToFileURL(frontendHttpWire3Path).href)) as Record<string, any>;
+    decodeHttpWire3 =
+      mod.decodeWire3Payload ??
+      mod.decodeWire3 ??
+      mod.decodeHttpWire3 ??
+      mod.decodeWirePayload ??
+      Object.values(mod).find((fn): fn is (bytes: Uint8Array) => any => typeof fn === "function") ??
+      null;
   }
 
   let socketWireCodec: any = null;
@@ -1485,7 +1543,14 @@ async function main() {
   let io: ReturnType<typeof attachSocketServer> | null = null;
 
   try {
-    httpBytes = await runHttpWorkload(addr.port, tracker, chats[0].id, decodeHttpWire2);
+    httpBytes = await runHttpWorkload(
+      addr.port,
+      tracker,
+      chats[0].id,
+      CSRF_COOKIE,
+      decodeHttpWire2,
+      decodeHttpWire3,
+    );
 
     io = attachSocketServer(server);
     socketBytes = await runSocketWorkload(
