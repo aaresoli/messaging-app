@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "../lib/query";
 import {
   createContext,
   useCallback,
@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { io, type Socket } from "socket.io-client";
+import { io, type Socket } from "../lib/socketClient";
 import { useAuth } from "./AuthProvider";
 import { apiFetch } from "../lib/api";
 import {

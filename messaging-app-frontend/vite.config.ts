@@ -75,17 +75,9 @@ export default defineConfig({
         manualChunks(id) {
           if (
             id.includes("node_modules/react/") ||
-            id.includes("node_modules/react-dom/") ||
-            id.includes("@tanstack/react-query")
+            id.includes("node_modules/react-dom/")
           ) {
             return "vendor";
-          }
-          if (
-            id.includes("socket.io-client") ||
-            id.includes("engine.io-client") ||
-            id.includes("@tanstack/react-virtual")
-          ) {
-            return "workspace-deps";
           }
         },
       },
