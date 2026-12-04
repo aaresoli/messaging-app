@@ -19,6 +19,7 @@ import { formatRelative, formatTime } from "./time";
 import {
   WIRE_EVENT,
   b64ToUuid,
+  createWireClientSession,
   decodeJoinAck,
   decodeSendAck,
   decodeWireChatUpdated,
@@ -186,6 +187,41 @@ describe("frontend performance helpers", () => {
       isOnline: false,
       lastSeen: "2026-05-27T10:00:00.123Z",
     });
+
+    // Full stateful session with user aliases & delta timestamps
+    const session = createWireClientSession();
+    const t0 = tsMs - 500;
+    expect(session.applyJoinAck(c1, [1, 0, t0, [[0, uuidToB64(u2)]]])).toBe(0);
+    expect(session.decodeSendAck([1, uuidToB64(m1), 500])).toEqual({
+      ok: true,
+      id: m1,
+      createdAt: "2026-05-27T10:00:00.123Z",
+      status: "SENT",
+    });
+    expect(session.decodeTyping([0, 0])).toEqual({ chatId: c1, userId: u2 });
+    expect(session.decodeRead([0, 0, 500])).toEqual({
+      chatId: c1,
+      userId: u2,
+      readAt: "2026-05-27T10:00:00.123Z",
+    });
+    expect(session.decodeMessageNew([uuidToB64(m1), 0, 0, "yo", 500])).toEqual({
+      id: m1,
+      chatId: c1,
+      senderId: u2,
+      content: "yo",
+      type: "TEXT",
+      status: "SENT",
+      createdAt: "2026-05-27T10:00:00.123Z",
+    });
+    expect(session.decodePresence([[1, uuidToB64(c1)], 1])).toEqual({
+      userId: c1,
+      isOnline: true,
+    });
+    expect(session.decodePresence([1, 0, 500])).toEqual({
+      userId: c1,
+      isOnline: false,
+      lastSeen: "2026-05-27T10:00:00.123Z",
+    });
   });
 
   it("evaluates stopTyping and markChatRead deduplication helpers", () => {
@@ -233,9 +269,9 @@ describe("frontend performance helpers", () => {
     });
     expect(mockSocketState.emit).not.toHaveBeenCalled();
 
-    // joinChat negotiates aliasId = 0 via ack
+    // joinChat negotiates aliasId = 0 via ack (with t0Ms + member user aliases)
     mockSocketState.emit.mockImplementationOnce((_ev, _payload, ack?: (v: unknown) => void) => {
-      ack?.([1, 0]);
+      ack?.([1, 0, Date.now(), [[0, uuidToB64("22222222-2222-4222-8222-222222222222")]]]);
     });
     act(() => {
       result.current.joinChat(chatId);

@@ -26,6 +26,7 @@ const HEX = "0123456789abcdef";
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const B64_UUID_RE = /^[A-Za-z0-9_-]{21}[AQgw]$/;
+const DELTA_THRESHOLD_MS = 1_000_000_000_000;
 
 export const uuidToB64 = (id: string): string => {
   if (!UUID_RE.test(id)) return id;
@@ -97,6 +98,9 @@ export const decodeMsgFlags = (
   status: MSG_STATUSES[(flags >>> 3) & 0x07] ?? "SENT",
 });
 
+export type WireUserPair = [alias: number, userB64: string];
+export type WireUserRef = number | WireUserPair | string;
+
 export type WireMediaTuple =
   | [url: string]
   | [url: string, mimeType: string | null]
@@ -106,26 +110,33 @@ export type WireMessageNewTuple =
   | [
       idB64: string,
       chatRef: string | number,
-      senderB64: string,
+      senderRef: WireUserRef,
       content: string,
-      tsMs: number,
+      tsVal: number,
+    ]
+  | [
+      idB64: string,
+      chatRef: string | number,
+      senderRef: WireUserRef,
+      content: string,
+      tsVal: number,
       flags: number,
     ]
   | [
       idB64: string,
       chatRef: string | number,
-      senderB64: string,
+      senderRef: WireUserRef,
       content: string,
-      tsMs: number,
+      tsVal: number,
       flags: number,
       clientMsgB64: string | null,
     ]
   | [
       idB64: string,
       chatRef: string | number,
-      senderB64: string,
+      senderRef: WireUserRef,
       content: string,
-      tsMs: number,
+      tsVal: number,
       flags: number,
       clientMsgB64: string | null,
       media: WireMediaTuple,
@@ -135,39 +146,50 @@ export type WireChatUpdatedTuple =
   | [
       chatRef: string | number,
       idB64: string,
-      senderB64: string,
+      senderRef: WireUserRef,
       content: string,
-      tsMs: number,
+      tsVal: number,
+    ]
+  | [
+      chatRef: string | number,
+      idB64: string,
+      senderRef: WireUserRef,
+      content: string,
+      tsVal: number,
       flags: number,
     ]
   | [
       chatRef: string | number,
       idB64: string,
-      senderB64: string,
+      senderRef: WireUserRef,
       content: string,
-      tsMs: number,
+      tsVal: number,
       flags: number,
       media: WireMediaTuple,
     ];
 
 export type WirePresenceTuple =
-  | [userB64: string, online: 1]
-  | [userB64: string, online: 0, lastSeenMs: number];
+  | [userRef: WireUserRef, online: 1]
+  | [userRef: WireUserRef, online: 0, lastSeenVal: number];
 
-export type WireTypingTuple = [chatRef: string | number, userB64: string];
+export type WireTypingTuple = [chatRef: string | number, userRef: WireUserRef];
 
 export type WireReadTuple = [
   chatRef: string | number,
-  userB64: string,
-  readAtMs: number,
+  userRef: WireUserRef,
+  readAtVal: number,
 ];
 
 export type WireSendAck =
-  | [ok: 1, idB64: string, tsMs: number]
-  | [ok: 1, idB64: string, tsMs: number, statusIdx: number]
+  | [ok: 1, idB64: string, tsVal: number]
+  | [ok: 1, idB64: string, tsVal: number, statusIdx: number]
   | [ok: 0, message?: string];
 
-export type WireJoinAck = [ok: 1, aliasId: number] | [ok: 0, message?: string];
+export type WireJoinAck =
+  | [ok: 1, chatAlias: number]
+  | [ok: 1, chatAlias: number, t0OrMembers: number | WireUserPair[]]
+  | [ok: 1, chatAlias: number, t0Ms: number, members: WireUserPair[]]
+  | [ok: 0, message?: string];
 
 export const encodeChatRef = (
   chatId: string,
@@ -212,16 +234,32 @@ export const encodeWireSendMessage = (
   return [chatRef, content];
 };
 
+const decodeMedia = (tuple: WireMediaTuple | undefined): Message["media"] => {
+  if (!tuple || !tuple[0]) return undefined;
+  return {
+    url: tuple[0],
+    mimeType: tuple[1] ?? null,
+    size: tuple[2] ?? null,
+  };
+};
+
 export const decodeSendAck = (
   ack: unknown,
-): { ok: true; id: string; createdAt: string; status: Message["status"] } | { ok: false; message: string } => {
+  t0Ms: number | null = null,
+):
+  | { ok: true; id: string; createdAt: string; status: Message["status"] }
+  | { ok: false; message: string } => {
   if (Array.isArray(ack)) {
     if (ack[0] === 1 && typeof ack[1] === "string" && typeof ack[2] === "number") {
+      const tsMs =
+        t0Ms !== null && Math.abs(ack[2]) < DELTA_THRESHOLD_MS
+          ? t0Ms + ack[2]
+          : ack[2];
       const statusIdx = typeof ack[3] === "number" ? ack[3] : 0;
       return {
         ok: true,
         id: b64ToUuid(ack[1]),
-        createdAt: new Date(ack[2]).toISOString(),
+        createdAt: new Date(tsMs).toISOString(),
         status: MSG_STATUSES[statusIdx] ?? "SENT",
       };
     }
@@ -231,7 +269,13 @@ export const decodeSendAck = (
     };
   }
   const legacy = ack as
-    | { ok?: boolean; id?: string; createdAt?: string; status?: Message["status"]; message?: string }
+    | {
+        ok?: boolean;
+        id?: string;
+        createdAt?: string;
+        status?: Message["status"];
+        message?: string;
+      }
     | undefined;
   if (legacy?.ok && legacy.id && legacy.createdAt && legacy.status) {
     return {
@@ -244,29 +288,44 @@ export const decodeSendAck = (
   return { ok: false, message: legacy?.message ?? "Message failed" };
 };
 
-const decodeMedia = (tuple: WireMediaTuple | undefined): Message["media"] => {
-  if (!tuple || !tuple[0]) return undefined;
-  return {
-    url: tuple[0],
-    mimeType: tuple[1] ?? null,
-    size: tuple[2] ?? null,
-  };
+export const decodeUserRef = (
+  ref: WireUserRef,
+  aliasToUser?: Map<number, string>,
+): string | null => {
+  if (typeof ref === "number") {
+    return aliasToUser?.get(ref) ?? null;
+  }
+  if (Array.isArray(ref)) {
+    const uid = b64ToUuid(ref[1]);
+    aliasToUser?.set(ref[0], uid);
+    return uid;
+  }
+  return typeof ref === "string" ? b64ToUuid(ref) : null;
+};
+
+export const decodeTs = (val: number, t0Ms: number | null): string => {
+  const ms =
+    t0Ms !== null && Math.abs(val) < DELTA_THRESHOLD_MS ? t0Ms + val : val;
+  return new Date(ms).toISOString();
 };
 
 export const decodeWireMessageNew = (
   tuple: WireMessageNewTuple,
   aliasToChat: ReadonlyMap<number, string>,
+  aliasToUser?: Map<number, string>,
+  t0Ms: number | null = null,
 ): Message => {
-  const { type, status } = decodeMsgFlags(tuple[5]);
+  const { type, status } = decodeMsgFlags(tuple[5] ?? 0);
   const chatId = decodeChatRef(tuple[1], aliasToChat) ?? undefined;
+  const senderId = decodeUserRef(tuple[2], aliasToUser) ?? "";
   const msg: Message = {
     id: b64ToUuid(tuple[0]),
     chatId,
-    senderId: b64ToUuid(tuple[2]),
+    senderId,
     content: tuple[3],
     type,
     status,
-    createdAt: new Date(tuple[4]).toISOString(),
+    createdAt: decodeTs(tuple[4], t0Ms),
   };
   if (tuple[6]) {
     msg.clientMessageId = b64ToUuid(tuple[6]);
@@ -279,17 +338,20 @@ export const decodeWireMessageNew = (
 export const decodeWireChatUpdated = (
   tuple: WireChatUpdatedTuple,
   aliasToChat: ReadonlyMap<number, string>,
+  aliasToUser?: Map<number, string>,
+  t0Ms: number | null = null,
 ): Message => {
-  const { type, status } = decodeMsgFlags(tuple[5]);
+  const { type, status } = decodeMsgFlags(tuple[5] ?? 0);
   const chatId = decodeChatRef(tuple[0], aliasToChat) ?? undefined;
+  const senderId = decodeUserRef(tuple[2], aliasToUser) ?? "";
   const msg: Message = {
     id: b64ToUuid(tuple[1]),
     chatId,
-    senderId: b64ToUuid(tuple[2]),
+    senderId,
     content: tuple[3],
     type,
     status,
-    createdAt: new Date(tuple[4]).toISOString(),
+    createdAt: decodeTs(tuple[4], t0Ms),
   };
   const media = decodeMedia(tuple[6]);
   if (media) msg.media = media;
@@ -298,14 +360,88 @@ export const decodeWireChatUpdated = (
 
 export const decodeWirePresence = (
   tuple: WirePresenceTuple,
+  aliasToUser?: Map<number, string>,
+  t0Ms: number | null = null,
 ): { userId: string; isOnline: boolean; lastSeen?: string } => {
-  const userId = b64ToUuid(tuple[0]);
+  const userId = decodeUserRef(tuple[0], aliasToUser) ?? "";
   if (tuple[1] === 1) {
     return { userId, isOnline: true };
   }
   return {
     userId,
     isOnline: false,
-    lastSeen: new Date(tuple[2]).toISOString(),
+    lastSeen: decodeTs(tuple[2], t0Ms),
+  };
+};
+
+export const createWireClientSession = () => {
+  const chatToAlias = new Map<string, number>();
+  const aliasToChat = new Map<number, string>();
+  const aliasToUser = new Map<number, string>();
+  let t0Ms: number | null = null;
+
+  const reset = () => {
+    chatToAlias.clear();
+    aliasToChat.clear();
+    aliasToUser.clear();
+    t0Ms = null;
+  };
+
+  const applyJoinAck = (chatId: string, ack: unknown) => {
+    if (!Array.isArray(ack) || ack[0] !== 1 || typeof ack[1] !== "number") {
+      return null;
+    }
+    const chatAlias = ack[1];
+    chatToAlias.set(chatId, chatAlias);
+    aliasToChat.set(chatAlias, chatId);
+
+    const third = ack[2];
+    let members: unknown = undefined;
+    if (typeof third === "number") {
+      t0Ms = third;
+      members = ack[3];
+    } else if (Array.isArray(third)) {
+      members = third;
+    }
+    if (Array.isArray(members)) {
+      for (const pair of members) {
+        if (
+          Array.isArray(pair) &&
+          typeof pair[0] === "number" &&
+          typeof pair[1] === "string"
+        ) {
+          aliasToUser.set(pair[0], b64ToUuid(pair[1]));
+        }
+      }
+    }
+    return chatAlias;
+  };
+
+  return {
+    reset,
+    getT0Ms: () => t0Ms,
+    encodeChatRef: (chatId: string) => encodeChatRef(chatId, chatToAlias),
+    encodeSendMessage: (
+      chatId: string,
+      content: string,
+      clientMessageId?: string,
+    ) => encodeWireSendMessage(chatId, content, clientMessageId, chatToAlias),
+    applyJoinAck,
+    decodeSendAck: (ack: unknown) => decodeSendAck(ack, t0Ms),
+    decodeMessageNew: (tuple: WireMessageNewTuple) =>
+      decodeWireMessageNew(tuple, aliasToChat, aliasToUser, t0Ms),
+    decodeChatUpdated: (tuple: WireChatUpdatedTuple) =>
+      decodeWireChatUpdated(tuple, aliasToChat, aliasToUser, t0Ms),
+    decodePresence: (tuple: WirePresenceTuple) =>
+      decodeWirePresence(tuple, aliasToUser, t0Ms),
+    decodeTyping: (tuple: WireTypingTuple) => ({
+      chatId: decodeChatRef(tuple[0], aliasToChat),
+      userId: decodeUserRef(tuple[1], aliasToUser),
+    }),
+    decodeRead: (tuple: WireReadTuple) => ({
+      chatId: decodeChatRef(tuple[0], aliasToChat),
+      userId: decodeUserRef(tuple[1], aliasToUser),
+      readAt: decodeTs(tuple[2], t0Ms),
+    }),
   };
 };

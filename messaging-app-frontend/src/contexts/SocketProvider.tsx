@@ -20,15 +20,7 @@ import {
 import {
   WIRE_EVENT,
   WIRE_VERSION,
-  b64ToUuid,
-  decodeChatRef,
-  decodeJoinAck,
-  decodeSendAck,
-  decodeWireChatUpdated,
-  decodeWireMessageNew,
-  decodeWirePresence,
-  encodeChatRef,
-  encodeWireSendMessage,
+  createWireClientSession,
   uuidToB64,
   type WireChatUpdatedTuple,
   type WireMessageNewTuple,
@@ -126,8 +118,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
   );
   const joinedChatRef = useRef<string | null>(null);
   const joinedChatsOnSocketRef = useRef<Set<string>>(new Set());
-  const chatToAliasRef = useRef<Map<string, number>>(new Map());
-  const aliasToChatRef = useRef<Map<number, string>>(new Map());
+  const wireSessionRef = useRef(createWireClientSession());
 
   const [statusState, setStatusState] = useState<SocketStatusState>({
     connected: false,
@@ -142,11 +133,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
   const joinChatOnSocket = useCallback((sock: Socket, chatId: string) => {
     joinedChatsOnSocketRef.current.add(chatId);
     sock.emit(WIRE_EVENT.CHAT_JOIN, [uuidToB64(chatId)], (ack: unknown) => {
-      const aliasId = decodeJoinAck(ack);
-      if (aliasId !== null) {
-        chatToAliasRef.current.set(chatId, aliasId);
-        aliasToChatRef.current.set(aliasId, chatId);
-      }
+      wireSessionRef.current.applyJoinAck(chatId, ack);
     });
   }, []);
 
@@ -157,8 +144,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
     const lastTypingSentAt = lastTypingSentAtRef.current;
     const lastReadState = lastReadStateRef.current;
     const joinedOnSocket = joinedChatsOnSocketRef.current;
-    const chatToAlias = chatToAliasRef.current;
-    const aliasToChat = aliasToChatRef.current;
+    const wireSession = wireSessionRef.current;
 
     setStatusState({ connected: false, status: "connecting", lastError: null });
 
@@ -172,8 +158,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
     socketRef.current = socket;
 
     socket.on("connect", () => {
-      chatToAlias.clear();
-      aliasToChat.clear();
+      wireSession.reset();
       joinedOnSocket.clear();
       lastTypingSentAt.clear();
       lastReadState.clear();
@@ -249,19 +234,20 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
     };
 
     socket.on(WIRE_EVENT.MESSAGE_NEW, (payload: WireMessageNewTuple) => {
-      const message = decodeWireMessageNew(payload, aliasToChat);
+      const message = wireSession.decodeMessageNew(payload);
       if (!message.chatId) return;
       applyIncomingMessage(message.chatId, message, false);
     });
 
     socket.on(WIRE_EVENT.CHAT_UPDATED, (payload: WireChatUpdatedTuple) => {
-      const message = decodeWireChatUpdated(payload, aliasToChat);
+      const message = wireSession.decodeChatUpdated(payload);
       if (!message.chatId) return;
       applyIncomingMessage(message.chatId, message, true);
     });
 
     socket.on(WIRE_EVENT.PRESENCE_UPDATE, (payload: WirePresenceTuple) => {
-      const { userId, isOnline, lastSeen } = decodeWirePresence(payload);
+      const { userId, isOnline, lastSeen } = wireSession.decodePresence(payload);
+      if (!userId) return;
       queryClient.setQueryData<UsersMap>(["usersMap"], (old) => {
         if (!old?.[userId]) return old;
         const prev = old[userId];
@@ -276,9 +262,8 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
     });
 
     socket.on(WIRE_EVENT.TYPING_START, (payload: WireTypingTuple) => {
-      const chatId = decodeChatRef(payload[0], aliasToChat);
-      const userId = b64ToUuid(payload[1]);
-      if (!chatId || userId === currentUserId) return;
+      const { chatId, userId } = wireSession.decodeTyping(payload);
+      if (!chatId || !userId || userId === currentUserId) return;
       const timerKey = `${chatId}:${userId}`;
       const existingTimer = typingTimers.get(timerKey);
       if (existingTimer) clearTimeout(existingTimer);
@@ -306,9 +291,8 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
     });
 
     socket.on(WIRE_EVENT.TYPING_STOP, (payload: WireTypingTuple) => {
-      const chatId = decodeChatRef(payload[0], aliasToChat);
-      const userId = b64ToUuid(payload[1]);
-      if (!chatId) return;
+      const { chatId, userId } = wireSession.decodeTyping(payload);
+      if (!chatId || !userId) return;
       const timerKey = `${chatId}:${userId}`;
       const existingTimer = typingTimers.get(timerKey);
       if (existingTimer) clearTimeout(existingTimer);
@@ -324,10 +308,8 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
     });
 
     socket.on(WIRE_EVENT.MESSAGE_READ, (payload: WireReadTuple) => {
-      const chatId = decodeChatRef(payload[0], aliasToChat);
-      const userId = b64ToUuid(payload[1]);
-      const readAt = new Date(payload[2]).toISOString();
-      if (!chatId) return;
+      const { chatId, userId, readAt } = wireSession.decodeRead(payload);
+      if (!chatId || !userId) return;
       setLastReadByChat((current) => ({
         ...current,
         [chatId]: {
@@ -349,8 +331,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
       });
       socket.disconnect();
       socketRef.current = null;
-      chatToAlias.clear();
-      aliasToChat.clear();
+      wireSession.reset();
       joinedOnSocket.clear();
       lastTypingSentAt.clear();
       lastReadState.clear();
@@ -380,7 +361,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
       joinedChatsOnSocketRef.current.delete(chatId);
       sock.emit(
         WIRE_EVENT.CHAT_LEAVE,
-        encodeChatRef(chatId, chatToAliasRef.current),
+        wireSessionRef.current.encodeChatRef(chatId),
       );
     }
   }, []);
@@ -394,7 +375,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
     lastTypingSentAtRef.current.set(chatId, now);
     sock.emit(
       WIRE_EVENT.TYPING_START,
-      encodeChatRef(chatId, chatToAliasRef.current),
+      wireSessionRef.current.encodeChatRef(chatId),
     );
   }, []);
 
@@ -406,7 +387,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
     if (sock?.connected) {
       sock.emit(
         WIRE_EVENT.TYPING_STOP,
-        encodeChatRef(chatId, chatToAliasRef.current),
+        wireSessionRef.current.encodeChatRef(chatId),
       );
     }
   }, []);
@@ -430,14 +411,13 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
         }>((resolve, reject) => {
           sock.emit(
             WIRE_EVENT.MESSAGE_SEND,
-            encodeWireSendMessage(
+            wireSessionRef.current.encodeSendMessage(
               chatId,
               content,
               clientMessageId,
-              chatToAliasRef.current,
             ),
             (ack: unknown) => {
-              const decoded = decodeSendAck(ack);
+              const decoded = wireSessionRef.current.decodeSendAck(ack);
               if (decoded.ok) {
                 resolve({
                   id: decoded.id,
@@ -495,7 +475,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
         clearUnread();
         sock.emit(
           WIRE_EVENT.MESSAGE_READ,
-          encodeChatRef(chatId, chatToAliasRef.current),
+          wireSessionRef.current.encodeChatRef(chatId),
         );
         return;
       }
