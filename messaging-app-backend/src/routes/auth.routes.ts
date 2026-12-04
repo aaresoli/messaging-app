@@ -9,10 +9,12 @@ import {
   verifyRefreshToken,
 } from "../auth/tokens.js";
 import { requireAuth } from "../middleware/auth.js";
+import { sendWire3 } from "../middleware/compress.js";
 import { loginSchema, registerSchema } from "../schemas.js";
 import { getUserById, loginUser, registerUser } from "../services/auth.service.js";
 import { getBootstrapChatsAndMessages } from "../services/chat.service.js";
-import { encodeWireBootstrap, wantsWireV2 } from "../wire/httpWire.js";
+import { encodeWireBootstrap, wantsWireV2, wantsWireV3 } from "../wire/httpWire.js";
+import { encodeWire3Bootstrap } from "../wire/httpWire3.js";
 
 export const authRouter = Router();
 
@@ -89,9 +91,13 @@ authRouter.get("/bootstrap", async (req, res) => {
     }
   }
 
+  const wireV3 = wantsWireV3(req.headers);
   const wireV2 = wantsWireV2(req.headers);
 
   if (!authUser) {
+    if (wireV3) {
+      return sendWire3(req, res, encodeWire3Bootstrap({ authenticated: false, csrfToken }));
+    }
     if (wireV2) {
       res.setHeader("X-Wire", "2");
       return res.json(encodeWireBootstrap({ authenticated: false, csrfToken }));
@@ -119,6 +125,10 @@ authRouter.get("/bootstrap", async (req, res) => {
       activeMessages: bootData.activeMessages,
     };
 
+    if (wireV3) {
+      return sendWire3(req, res, encodeWire3Bootstrap(payload));
+    }
+
     if (wireV2) {
       res.setHeader("X-Wire", "2");
       return res.json(encodeWireBootstrap(payload));
@@ -126,6 +136,9 @@ authRouter.get("/bootstrap", async (req, res) => {
 
     return res.json(payload);
   } catch {
+    if (wireV3) {
+      return sendWire3(req, res, encodeWire3Bootstrap({ authenticated: false, csrfToken }));
+    }
     if (wireV2) {
       res.setHeader("X-Wire", "2");
       return res.json(encodeWireBootstrap({ authenticated: false, csrfToken }));

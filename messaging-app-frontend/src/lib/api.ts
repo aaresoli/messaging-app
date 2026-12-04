@@ -1,5 +1,6 @@
-import type { BootstrapResponse, Chat, User, UsersMap } from "../types";
+import type { BootstrapResponse, Chat, Message, User, UsersMap } from "../types";
 import { decodeWirePayload } from "./httpWire";
+import { decodeWire3 } from "./httpWire3";
 
 export const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
 
@@ -8,6 +9,7 @@ const MAX_GET_CACHE_ENTRIES = 100;
 let csrfToken: string | null = null;
 let refreshPromise: Promise<void> | null = null;
 let bootstrapPromise: Promise<BootstrapResponse> | null = null;
+let currentUserId: string | null = null;
 
 const getCache = new Map<string, { etag: string; data: unknown }>();
 const knownUserIds = new Set<string>();
@@ -17,6 +19,7 @@ export const clearApiCache = () => {
   getCache.clear();
   knownUserIds.clear();
   chatMemberIds.clear();
+  currentUserId = null;
 };
 
 const setCachedGet = (key: string, etag: string, data: unknown) => {
@@ -39,7 +42,10 @@ const recordKnownUsersFromPayload = (data: unknown) => {
     senders?: Record<string, unknown>;
   };
 
-  if (obj.user?.id) knownUserIds.add(obj.user.id);
+  if (obj.user?.id) {
+    knownUserIds.add(obj.user.id);
+    currentUserId = obj.user.id;
+  }
   if (Array.isArray(obj.users)) {
     for (const u of obj.users) {
       if (u?.id) knownUserIds.add(u.id);
@@ -112,7 +118,7 @@ const getCookie = (name: string) =>
 
 export const getCsrfToken = async () => {
   if (csrfToken) return csrfToken;
-  const cookieToken = getCookie("messaging_csrf");
+  const cookieToken = getCookie("mc");
   if (cookieToken) {
     csrfToken = decodeURIComponent(cookieToken);
     return csrfToken;
@@ -127,10 +133,20 @@ export const getCsrfToken = async () => {
   return csrfToken;
 };
 
+const decodeResponsePayload = async <T>(response: Response): Promise<T> => {
+  const contentType = response.headers.get("Content-Type") ?? "";
+  if (contentType.includes("application/x-w3")) {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    return decodeWire3<T>(buf);
+  }
+  const raw = await response.json();
+  return decodeWirePayload<T>(raw);
+};
+
 export const fetchBootstrap = async (): Promise<BootstrapResponse> => {
   const path = "/api/auth/bootstrap";
   const cached = getCache.get(path);
-  const headers: Record<string, string> = { "x-wire": "2" };
+  const headers: Record<string, string> = { "x-wire": "3" };
   if (cached) {
     headers["If-None-Match"] = cached.etag;
   }
@@ -147,8 +163,7 @@ export const fetchBootstrap = async (): Promise<BootstrapResponse> => {
   }
 
   if (!response.ok) throw new Error("Unable to initialize session");
-  const raw = await response.json();
-  const data = decodeWirePayload<BootstrapResponse>(raw);
+  const data = await decodeResponsePayload<BootstrapResponse>(response);
   const etag = response.headers.get("ETag");
   if (etag) {
     setCachedGet(path, etag, data);
@@ -206,11 +221,12 @@ export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promi
   let requestPath = path;
   let cachedEntry: { etag: string; data: unknown } | undefined;
 
+  if (!headers.has("x-wire")) {
+    headers.set("x-wire", "3");
+  }
+
   if (method === "GET") {
     requestPath = maybeAppendSendersParam(path);
-    if (!headers.has("x-wire")) {
-      headers.set("x-wire", "2");
-    }
     cachedEntry = getCache.get(requestPath);
     if (cachedEntry && !headers.has("If-None-Match")) {
       headers.set("If-None-Match", cachedEntry.etag);
@@ -257,8 +273,27 @@ export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promi
 
   if (response.status === 204) return undefined as T;
 
-  const raw = await response.json();
-  const data = decodeWirePayload<T>(raw);
+  const data = await decodeResponsePayload<T>(response);
+
+  if (
+    method === "POST" &&
+    data &&
+    typeof data === "object" &&
+    "message" in data &&
+    (data as { message?: Partial<Message> }).message?.content === undefined
+  ) {
+    const postMatch = /^\/api\/chats\/([^/?]+)\/messages$/.exec(path);
+    const msg = (data as { message: Partial<Message> }).message;
+    if (postMatch) {
+      msg.chatId = postMatch[1];
+      if (currentUserId) msg.senderId = currentUserId;
+    }
+    if (!isFormData && options.body && typeof options.body === "object") {
+      const sent = options.body as { content?: string; clientMessageId?: string };
+      if (sent.content !== undefined) msg.content = sent.content;
+      if (sent.clientMessageId) msg.clientMessageId = sent.clientMessageId;
+    }
+  }
 
   if (method === "GET") {
     const etag = response.headers.get("ETag");
