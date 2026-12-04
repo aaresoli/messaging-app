@@ -1,8 +1,23 @@
+import type pg from "pg";
 import { destroyAsset, uploadBuffer } from "../config/cloudinary.js";
 import { logger } from "../config/logger.js";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../errors.js";
-import { formatChat, formatMessage } from "./formatters.js";
+import {
+  chatMembersCache,
+  invalidateChatMembers,
+  setCachedChatMembers,
+  userProfileCache,
+} from "./cache.js";
+import {
+  computeChatName,
+  formatChat,
+  formatMessage,
+  formatSenderSummary,
+  formatSlimUser,
+  type MessageLike,
+  type UserLike,
+} from "./formatters.js";
 
 const publicUserSelect = {
   id: true,
@@ -36,34 +51,318 @@ const chatInclude = {
   },
 };
 
+const TS_FMT = `'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'`;
+const getPool = () => (prisma as unknown as { $pool?: pg.Pool }).$pool;
+
 export const getDirectChatKey = (firstUserId: string, secondUserId: string) =>
   [firstUserId, secondUserId].sort().join(":");
 
+export const getChatMemberIds = async (chatId: string): Promise<string[]> => {
+  const cached = chatMembersCache.get(chatId);
+  if (cached) return cached.ids;
+
+  const pool = getPool();
+  if (pool) {
+    const { rows } = await pool.query<{ userId: string }>(
+      `SELECT "userId" FROM "ChatMember" WHERE "chatId" = $1`,
+      [chatId],
+    );
+    const ids = rows.map((r) => r.userId);
+    if (ids.length > 0) setCachedChatMembers(chatId, ids);
+    return ids;
+  }
+
+  const members = await prisma.chatMember.findMany({
+    where: { chatId },
+    select: { userId: true },
+  });
+  const ids = members.map((member) => member.userId);
+  if (ids.length > 0) setCachedChatMembers(chatId, ids);
+  return ids;
+};
+
 export const assertChatMember = async (chatId: string, userId: string) => {
+  const cached = chatMembersCache.get(chatId);
+  if (cached) {
+    if (cached.set.has(userId)) return { chatId, userId };
+    throw new AppError(403, "You are not a member of this chat", "NOT_CHAT_MEMBER");
+  }
+
+  const pool = getPool();
+  if (pool) {
+    const ids = await getChatMemberIds(chatId);
+    if (ids.includes(userId)) return { chatId, userId };
+    throw new AppError(403, "You are not a member of this chat", "NOT_CHAT_MEMBER");
+  }
+
   const membership = await prisma.chatMember.findUnique({
     where: { chatId_userId: { chatId, userId } },
   });
-  if (!membership)
-    throw new AppError(
-      403,
-      "You are not a member of this chat",
-      "NOT_CHAT_MEMBER",
-    );
+  if (!membership) {
+    throw new AppError(403, "You are not a member of this chat", "NOT_CHAT_MEMBER");
+  }
   return membership;
 };
 
 export const listChats = async (userId: string) => {
-  const chats = await prisma.chat.findMany({
-    where: {
-      members: {
-        some: { userId },
-      },
-    },
+  const pool = getPool();
+  if (pool) {
+    const { rows } = await pool.query<{
+      chats_json: Array<{
+        id: string;
+        name: string | null;
+        isGroup: boolean;
+        lastMessageAt: string;
+        unreadCount: number;
+        memberIds: string[];
+        lastMessage: MessageLike | null;
+      }> | null;
+      users_json: UserLike[] | null;
+    }>(
+      `WITH my_chats AS (
+         SELECT
+           c.id,
+           c.name,
+           c."isGroup",
+           c."lastMessageAt" AS raw_last_msg_at,
+           to_char(c."lastMessageAt", ${TS_FMT}) AS "lastMessageAt",
+           my_cm."unreadCount" AS "unreadCount",
+           ARRAY(
+             SELECT cm2."userId"
+             FROM "ChatMember" cm2
+             WHERE cm2."chatId" = c.id
+           ) AS "memberIds",
+           lm.msg AS "lastMessage"
+         FROM "ChatMember" my_cm
+         JOIN "Chat" c ON c.id = my_cm."chatId"
+         LEFT JOIN LATERAL (
+           SELECT json_build_object(
+             'id', m.id,
+             'senderId', m."senderId",
+             'content', m.content,
+             'type', m.type,
+             'status', m.status,
+             'createdAt', to_char(m.timestamp, ${TS_FMT}),
+             'mediaUrl', m."mediaUrl",
+             'mediaMimeType', m."mediaMimeType",
+             'mediaSize', m."mediaSize"
+           ) AS msg
+           FROM "Message" m
+           WHERE m."chatId" = c.id
+           ORDER BY m.timestamp DESC, m.id DESC
+           LIMIT 1
+         ) lm ON true
+         WHERE my_cm."userId" = $1
+         ORDER BY c."lastMessageAt" DESC
+       ),
+       distinct_users AS (
+         SELECT DISTINCT u.id, u."firstName", u."lastName", u.avatar, u."isOnline",
+                to_char(u."lastSeen", ${TS_FMT}) AS "lastSeen"
+         FROM my_chats mc
+         JOIN LATERAL unnest(mc."memberIds") AS mid(uid) ON true
+         JOIN "User" u ON u.id = mid.uid
+       )
+       SELECT
+         (SELECT json_agg(row_to_json(mc)) FROM my_chats mc) AS chats_json,
+         (SELECT json_agg(row_to_json(du)) FROM distinct_users du) AS users_json`,
+      [userId],
+    );
+
+    const row = rows[0];
+    const users: Record<string, unknown> = {};
+    const usersById = new Map<string, UserLike>();
+    for (const u of row?.users_json ?? []) {
+      usersById.set(u.id, u);
+      users[u.id] = formatSlimUser(u);
+    }
+
+    const chats = (row?.chats_json ?? []).map((c) => {
+      const memberIds = c.memberIds ?? [];
+      setCachedChatMembers(c.id, memberIds);
+      const members: UserLike[] = [];
+      for (const id of memberIds) {
+        const u = usersById.get(id);
+        if (u) members.push(u);
+      }
+      return {
+        id: c.id,
+        name: computeChatName(c.name, members, userId),
+        isGroup: c.isGroup,
+        lastMessageAt: c.lastMessageAt,
+        unreadCount: c.unreadCount,
+        memberIds,
+        lastMessage: c.lastMessage
+          ? formatMessage(c.lastMessage, {
+              includeChatId: false,
+              includeSender: false,
+            })
+          : null,
+      };
+    });
+
+    return { chats, users };
+  }
+
+  const rawChats = await prisma.chat.findMany({
+    where: { members: { some: { userId } } },
     orderBy: { lastMessageAt: "desc" },
     include: chatInclude,
   });
 
-  return chats.map((chat) => formatChat(chat, userId));
+  const users: Record<string, unknown> = {};
+  const chats = rawChats.map((raw) => {
+    const formatted = formatChat(raw, userId);
+    Object.assign(users, formatted.users);
+    return formatted.chat;
+  });
+  return { chats, users };
+};
+
+export const getBootstrapChatsAndMessages = async (userId: string) => {
+  const pool = getPool();
+  if (!pool) {
+    const chatsResult = await listChats(userId);
+    const activeChatId = chatsResult.chats[0]?.id ?? null;
+    const activeMessages = activeChatId
+      ? await getMessages(userId, activeChatId, { limit: 30 })
+      : null;
+    return { ...chatsResult, activeChatId, activeMessages };
+  }
+
+  const { rows } = await pool.query<{
+    chats_json: Array<{
+      id: string;
+      name: string | null;
+      isGroup: boolean;
+      lastMessageAt: string;
+      unreadCount: number;
+      memberIds: string[];
+      lastMessage: MessageLike | null;
+    }> | null;
+    users_json: UserLike[] | null;
+    top_messages: MessageLike[] | null;
+  }>(
+    `WITH my_chats AS (
+       SELECT
+         c.id,
+         c.name,
+         c."isGroup",
+         c."lastMessageAt" AS raw_last_msg_at,
+         to_char(c."lastMessageAt", ${TS_FMT}) AS "lastMessageAt",
+         my_cm."unreadCount" AS "unreadCount",
+         ARRAY(
+           SELECT cm2."userId"
+           FROM "ChatMember" cm2
+           WHERE cm2."chatId" = c.id
+         ) AS "memberIds",
+         lm.msg AS "lastMessage"
+       FROM "ChatMember" my_cm
+       JOIN "Chat" c ON c.id = my_cm."chatId"
+       LEFT JOIN LATERAL (
+         SELECT json_build_object(
+           'id', m.id,
+           'senderId', m."senderId",
+           'content', m.content,
+           'type', m.type,
+           'status', m.status,
+           'createdAt', to_char(m.timestamp, ${TS_FMT}),
+           'mediaUrl', m."mediaUrl",
+           'mediaMimeType', m."mediaMimeType",
+           'mediaSize', m."mediaSize"
+         ) AS msg
+         FROM "Message" m
+         WHERE m."chatId" = c.id
+         ORDER BY m.timestamp DESC, m.id DESC
+         LIMIT 1
+       ) lm ON true
+       WHERE my_cm."userId" = $1
+       ORDER BY c."lastMessageAt" DESC
+     ),
+     distinct_users AS (
+       SELECT DISTINCT u.id, u."firstName", u."lastName", u.avatar, u."isOnline",
+              to_char(u."lastSeen", ${TS_FMT}) AS "lastSeen"
+       FROM my_chats mc
+       JOIN LATERAL unnest(mc."memberIds") AS mid(uid) ON true
+       JOIN "User" u ON u.id = mid.uid
+     ),
+     top_chat AS (
+       SELECT id FROM my_chats ORDER BY raw_last_msg_at DESC LIMIT 1
+     ),
+     top_msgs AS (
+       SELECT
+         m.id,
+         m."senderId",
+         m.content,
+         m.type,
+         m.status,
+         to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
+         m."mediaUrl",
+         m."mediaMimeType",
+         m."mediaSize"
+       FROM "Message" m
+       WHERE m."chatId" = (SELECT id FROM top_chat)
+       ORDER BY m.timestamp DESC, m.id DESC
+       LIMIT 31
+     )
+     SELECT
+       (SELECT json_agg(row_to_json(mc)) FROM my_chats mc) AS chats_json,
+       (SELECT json_agg(row_to_json(du)) FROM distinct_users du) AS users_json,
+       (SELECT json_agg(row_to_json(tm)) FROM top_msgs tm) AS top_messages`,
+    [userId],
+  );
+
+  const row = rows[0];
+  const users: Record<string, unknown> = {};
+  const usersById = new Map<string, UserLike>();
+  for (const u of row?.users_json ?? []) {
+    usersById.set(u.id, u);
+    users[u.id] = formatSlimUser(u);
+  }
+
+  const chats = (row?.chats_json ?? []).map((c) => {
+    const memberIds = c.memberIds ?? [];
+    setCachedChatMembers(c.id, memberIds);
+    const members: UserLike[] = [];
+    for (const id of memberIds) {
+      const u = usersById.get(id);
+      if (u) members.push(u);
+    }
+    return {
+      id: c.id,
+      name: computeChatName(c.name, members, userId),
+      isGroup: c.isGroup,
+      lastMessageAt: c.lastMessageAt,
+      unreadCount: c.unreadCount,
+      memberIds,
+      lastMessage: c.lastMessage
+        ? formatMessage(c.lastMessage, { includeChatId: false, includeSender: false })
+        : null,
+    };
+  });
+
+  const activeChatId = chats[0]?.id ?? null;
+  let activeMessages = null;
+  if (activeChatId) {
+    const rawMsgs = row?.top_messages ?? [];
+    const hasMore = rawMsgs.length > 30;
+    const page = hasMore ? rawMsgs.slice(0, 30) : rawMsgs;
+    const oldest = page[page.length - 1];
+    const nextCursor = hasMore && oldest ? encodeKeysetCursor(oldest.createdAt, oldest.id) : null;
+    const senders: Record<string, unknown> = {};
+    for (const m of page) {
+      const u = usersById.get(m.senderId);
+      if (u && !senders[m.senderId]) senders[m.senderId] = formatSenderSummary(u);
+    }
+    activeMessages = {
+      messages: page
+        .reverse()
+        .map((m) => formatMessage(m, { includeChatId: false, includeSender: false })),
+      senders,
+      nextCursor,
+    };
+  }
+
+  return { chats, users, activeChatId, activeMessages };
 };
 
 export const startDirectChat = async (
@@ -71,11 +370,7 @@ export const startDirectChat = async (
   otherUserId: string,
 ) => {
   if (currentUserId === otherUserId) {
-    throw new AppError(
-      400,
-      "You cannot start a chat with yourself",
-      "INVALID_DIRECT_CHAT",
-    );
+    throw new AppError(400, "You cannot start a chat with yourself", "INVALID_DIRECT_CHAT");
   }
 
   const otherUser = await prisma.user.findUnique({
@@ -101,7 +396,11 @@ export const startDirectChat = async (
     include: chatInclude,
   });
 
-  if (existing) return formatChat(existing, currentUserId);
+  if (existing) {
+    const formatted = formatChat(existing, currentUserId);
+    setCachedChatMembers(formatted.chat.id, formatted.chat.memberIds);
+    return formatted;
+  }
 
   const chat = await prisma.chat
     .create({
@@ -126,7 +425,10 @@ export const startDirectChat = async (
       throw error;
     });
 
-  return formatChat(chat, currentUserId);
+  const formatted = formatChat(chat, currentUserId);
+  invalidateChatMembers(formatted.chat.id);
+  setCachedChatMembers(formatted.chat.id, formatted.chat.memberIds);
+  return formatted;
 };
 
 export const startGroupChat = async (
@@ -142,11 +444,7 @@ export const startGroupChat = async (
   });
 
   if (foundUsers.length !== uniqueMemberIds.length) {
-    throw new AppError(
-      400,
-      "One or more selected users do not exist",
-      "INVALID_GROUP_MEMBERS",
-    );
+    throw new AppError(400, "One or more selected users do not exist", "INVALID_GROUP_MEMBERS");
   }
 
   const chat = await prisma.chat.create({
@@ -163,8 +461,23 @@ export const startGroupChat = async (
     include: chatInclude,
   });
 
-  return formatChat(chat, currentUserId);
+  const formatted = formatChat(chat, currentUserId);
+  setCachedChatMembers(formatted.chat.id, formatted.chat.memberIds);
+  return formatted;
 };
+
+const parseKeysetCursor = (cursor?: string) => {
+  if (!cursor) return null;
+  const idx = cursor.indexOf("_");
+  if (idx === -1) return { id: cursor, tsIso: null };
+  const ms = Number(cursor.slice(0, idx));
+  const id = cursor.slice(idx + 1);
+  if (!Number.isFinite(ms) || !id) return { id: cursor, tsIso: null };
+  return { id, tsIso: new Date(ms).toISOString() };
+};
+
+const encodeKeysetCursor = (createdAt: Date | string, id: string) =>
+  `${new Date(createdAt).getTime()}_${id}`;
 
 export const getMessages = async (
   userId: string,
@@ -173,34 +486,142 @@ export const getMessages = async (
 ) => {
   await assertChatMember(chatId, userId);
 
+  const pool = getPool();
+  if (pool) {
+    const parsed = parseKeysetCursor(options.cursor);
+    const take = options.limit + 1;
+
+    let rows: MessageLike[];
+    if (!parsed) {
+      const res = await pool.query<MessageLike>(
+        `SELECT
+           m.id,
+           m."senderId",
+           m.content,
+           m.type,
+           m.status,
+           to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
+           m."mediaUrl",
+           m."mediaMimeType",
+           m."mediaSize"
+         FROM "Message" m
+         WHERE m."chatId" = $1
+         ORDER BY m.timestamp DESC, m.id DESC
+         LIMIT $2`,
+        [chatId, take],
+      );
+      rows = res.rows;
+    } else if (parsed.tsIso) {
+      const res = await pool.query<MessageLike>(
+        `SELECT
+           m.id,
+           m."senderId",
+           m.content,
+           m.type,
+           m.status,
+           to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
+           m."mediaUrl",
+           m."mediaMimeType",
+           m."mediaSize"
+         FROM "Message" m
+         WHERE m."chatId" = $1
+           AND (m.timestamp, m.id) < ($2::timestamp, $3)
+         ORDER BY m.timestamp DESC, m.id DESC
+         LIMIT $4`,
+        [chatId, parsed.tsIso, parsed.id, take],
+      );
+      rows = res.rows;
+    } else {
+      const res = await pool.query<MessageLike>(
+        `SELECT
+           m.id,
+           m."senderId",
+           m.content,
+           m.type,
+           m.status,
+           to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
+           m."mediaUrl",
+           m."mediaMimeType",
+           m."mediaSize"
+         FROM "Message" m
+         WHERE m."chatId" = $1
+           AND (m.timestamp, m.id) < (SELECT timestamp, id FROM "Message" WHERE id = $2)
+         ORDER BY m.timestamp DESC, m.id DESC
+         LIMIT $3`,
+        [chatId, parsed.id, take],
+      );
+      rows = res.rows;
+    }
+
+    const hasMore = rows.length > options.limit;
+    const page = hasMore ? rows.slice(0, options.limit) : rows;
+    const oldest = page[page.length - 1];
+    const nextCursor = hasMore && oldest ? encodeKeysetCursor(oldest.createdAt, oldest.id) : null;
+
+    // Fetch deduplicated sender summaries (cache hit avoids DB completely)
+    const senderIds = Array.from(new Set(page.map((m) => m.senderId)));
+    const senders: Record<string, unknown> = {};
+    const missingIds: string[] = [];
+
+    for (const sid of senderIds) {
+      const cached = userProfileCache.get(sid);
+      if (cached) {
+        senders[sid] = formatSenderSummary(cached);
+      } else {
+        missingIds.push(sid);
+      }
+    }
+
+    if (missingIds.length > 0) {
+      const { rows: userRows } = await pool.query<UserLike>(
+        `SELECT id, "firstName", "lastName", avatar FROM "User" WHERE id = ANY($1::text[])`,
+        [missingIds],
+      );
+      for (const u of userRows) {
+        senders[u.id] = formatSenderSummary(u);
+      }
+    }
+
+    return {
+      messages: page
+        .reverse()
+        .map((m) => formatMessage(m, { includeChatId: false, includeSender: false })),
+      senders,
+      nextCursor,
+    };
+  }
+
+  const parsed = parseKeysetCursor(options.cursor);
   const messages = await prisma.message.findMany({
     where: { chatId },
     take: options.limit + 1,
-    skip: options.cursor ? 1 : 0,
-    cursor: options.cursor ? { id: options.cursor } : undefined,
+    skip: parsed ? 1 : 0,
+    cursor: parsed ? { id: parsed.id } : undefined,
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     include: messageInclude,
   });
 
   const hasMore = messages.length > options.limit;
   const page = hasMore ? messages.slice(0, options.limit) : messages;
-  const nextCursor = hasMore ? (page[page.length - 1]?.id ?? null) : null;
+  const oldest = page[page.length - 1];
+  const nextCursor = hasMore && oldest ? encodeKeysetCursor(oldest.createdAt, oldest.id) : null;
+  const senders: Record<string, unknown> = {};
+  for (const m of page) {
+    if (m.sender && !senders[m.senderId]) {
+      senders[m.senderId] = formatSenderSummary(m.sender);
+    }
+  }
 
   return {
-    messages: page.reverse().map(formatMessage),
+    messages: page
+      .reverse()
+      .map((m) => formatMessage(m, { includeChatId: false, includeSender: false })),
+    senders,
     nextCursor,
   };
 };
 
-export const getChatMemberIds = async (chatId: string) => {
-  const members = await prisma.chatMember.findMany({
-    where: { chatId },
-    select: { userId: true },
-  });
-  return members.map((member) => member.userId);
-};
-
-export const sendMessage = async (
+export const sendMessageFast = async (
   userId: string,
   chatId: string,
   input: {
@@ -210,11 +631,142 @@ export const sendMessage = async (
     file?: Express.Multer.File;
   },
 ) => {
-  await assertChatMember(chatId, userId);
-
   if (input.type === "TEXT" && !input.content) {
     throw new AppError(400, "Message content is required", "CONTENT_REQUIRED");
   }
+
+  const pool = getPool();
+  if (pool) {
+    // Check cached membership first before any image upload!
+    const cachedMembers = chatMembersCache.get(chatId);
+    if (cachedMembers && !cachedMembers.set.has(userId)) {
+      throw new AppError(403, "You are not a member of this chat", "NOT_CHAT_MEMBER");
+    }
+    if (!cachedMembers) {
+      await assertChatMember(chatId, userId);
+    }
+
+    let media: {
+      url: string;
+      publicId: string;
+      mimeType: string;
+      size: number;
+    } | null = null;
+
+    if (input.type === "IMAGE") {
+      if (!input.file) throw new AppError(400, "Image file is required", "FILE_REQUIRED");
+      media = await uploadBuffer(input.file, "image_messages");
+    }
+
+    const nowIso = new Date().toISOString();
+    const content = input.type === "IMAGE" ? (media?.url ?? "") : (input.content ?? "");
+
+    try {
+      const { rows } = await pool.query<{
+        is_member: boolean;
+        created: boolean;
+        member_ids: string[] | null;
+        msg: MessageLike | null;
+        sender: UserLike | null;
+      }>(
+        `WITH membership AS (
+           SELECT 1 FROM "ChatMember" WHERE "chatId" = $1 AND "userId" = $2
+         ),
+         existing AS (
+           SELECT m.id, m."chatId", m."senderId", m.content, m.type, m.status,
+                  m."clientMessageId", to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
+                  m."mediaUrl", m."mediaMimeType", m."mediaSize"
+           FROM "Message" m
+           WHERE $5::text IS NOT NULL AND m."senderId" = $2 AND m."clientMessageId" = $5
+           LIMIT 1
+         ),
+         inserted AS (
+           INSERT INTO "Message" (
+             id, "chatId", "senderId", content, type, status, "clientMessageId",
+             "mediaUrl", "mediaPublicId", "mediaMimeType", "mediaSize", timestamp, "updatedAt"
+           )
+           SELECT
+             gen_random_uuid()::text, $1, $2, $3, $4::"MessageType", 'SENT'::"MessageStatus", $5,
+             $6, $7, $8, $9, $10::timestamp, $10::timestamp
+           WHERE EXISTS (SELECT 1 FROM membership) AND NOT EXISTS (SELECT 1 FROM existing)
+           RETURNING
+             id, "chatId", "senderId", content, type, status, "clientMessageId",
+             to_char(timestamp, ${TS_FMT}) AS "createdAt",
+             "mediaUrl", "mediaMimeType", "mediaSize"
+         ),
+         upd_chat AS (
+           UPDATE "Chat" SET "lastMessageAt" = $10::timestamp, "updatedAt" = $10::timestamp
+           WHERE id = $1 AND EXISTS (SELECT 1 FROM inserted)
+         ),
+         upd_unread AS (
+           UPDATE "ChatMember" SET "unreadCount" = "unreadCount" + 1
+           WHERE "chatId" = $1 AND "userId" <> $2 AND EXISTS (SELECT 1 FROM inserted)
+         ),
+         member_ids AS (
+           SELECT array_agg("userId") AS ids FROM "ChatMember" WHERE "chatId" = $1
+         )
+         SELECT
+           EXISTS (SELECT 1 FROM membership) AS is_member,
+           EXISTS (SELECT 1 FROM inserted) AS created,
+           (SELECT ids FROM member_ids) AS member_ids,
+           COALESCE((SELECT row_to_json(i) FROM inserted i), (SELECT row_to_json(e) FROM existing e)) AS msg,
+           (SELECT json_build_object('id', u.id, 'firstName', u."firstName", 'lastName', u."lastName", 'avatar', u.avatar)
+            FROM "User" u WHERE u.id = $2) AS sender`,
+        [
+          chatId,
+          userId,
+          content,
+          input.type,
+          input.clientMessageId ?? null,
+          media?.url ?? null,
+          media?.publicId ?? null,
+          media?.mimeType ?? null,
+          media?.size ?? null,
+          nowIso,
+        ],
+      );
+
+      const row = rows[0];
+      if (!row?.is_member || !row.msg) {
+        if (media?.publicId) {
+          await Promise.resolve(destroyAsset(media.publicId)).catch(() => undefined);
+        }
+        throw new AppError(403, "You are not a member of this chat", "NOT_CHAT_MEMBER");
+      }
+
+      if (!row.created && media?.publicId) {
+        await Promise.resolve(destroyAsset(media.publicId)).catch((error) => {
+          logger.warn(
+            { error, publicId: media?.publicId },
+            "Failed to clean up duplicate uploaded message media",
+          );
+        });
+      }
+
+      const memberIds = row.member_ids ?? [];
+      if (memberIds.length > 0) setCachedChatMembers(chatId, memberIds);
+
+      const formatted = formatMessage(
+        { ...row.msg, sender: row.sender },
+        { includeChatId: true, includeSender: true },
+      );
+
+      return { message: formatted, memberIds };
+    } catch (error) {
+      if (media?.publicId) {
+        await Promise.resolve(destroyAsset(media.publicId)).catch((cleanupError) => {
+          logger.warn(
+            { error: cleanupError, publicId: media?.publicId },
+            "Failed to clean up uploaded message media",
+          );
+        });
+      }
+      throw error;
+    }
+  }
+
+  // Fallback Prisma path (used when pool is absent, e.g., unit tests mocking prisma)
+  await assertChatMember(chatId, userId);
 
   if (input.clientMessageId) {
     const existing = await prisma.message.findUnique({
@@ -226,7 +778,12 @@ export const sendMessage = async (
       },
       include: messageInclude,
     });
-    if (existing) return formatMessage(existing);
+    if (existing) {
+      return {
+        message: formatMessage(existing, { includeChatId: true, includeSender: true }),
+        memberIds: await getChatMemberIds(chatId),
+      };
+    }
   }
 
   let media: {
@@ -237,8 +794,7 @@ export const sendMessage = async (
   } | null = null;
 
   if (input.type === "IMAGE") {
-    if (!input.file)
-      throw new AppError(400, "Image file is required", "FILE_REQUIRED");
+    if (!input.file) throw new AppError(400, "Image file is required", "FILE_REQUIRED");
     media = await uploadBuffer(input.file, "image_messages");
   }
 
@@ -261,8 +817,7 @@ export const sendMessage = async (
         data: {
           chatId,
           senderId: userId,
-          content:
-            input.type === "IMAGE" ? (media?.url ?? "") : (input.content ?? ""),
+          content: input.type === "IMAGE" ? (media?.url ?? "") : (input.content ?? ""),
           type: input.type,
           status: "SENT",
           clientMessageId: input.clientMessageId,
@@ -301,30 +856,61 @@ export const sendMessage = async (
       });
     }
 
-    return formatMessage(result.message);
+    return {
+      message: formatMessage(result.message, { includeChatId: true, includeSender: true }),
+      memberIds: await getChatMemberIds(chatId),
+    };
   } catch (error) {
     if (media?.publicId) {
-      await Promise.resolve(destroyAsset(media.publicId)).catch(
-        (cleanupError) => {
-          logger.warn(
-            { error: cleanupError, publicId: media?.publicId },
-            "Failed to clean up uploaded message media",
-          );
-        },
-      );
+      await Promise.resolve(destroyAsset(media.publicId)).catch((cleanupError) => {
+        logger.warn(
+          { error: cleanupError, publicId: media?.publicId },
+          "Failed to clean up uploaded message media",
+        );
+      });
     }
     throw error;
   }
 };
 
-export const markChatRead = async (userId: string, chatId: string) => {
-  await assertChatMember(chatId, userId);
+export const sendMessage = async (
+  userId: string,
+  chatId: string,
+  input: {
+    content?: string;
+    type: "TEXT" | "IMAGE";
+    clientMessageId?: string;
+    file?: Express.Multer.File;
+  },
+) => {
+  const { message } = await sendMessageFast(userId, chatId, input);
+  return message;
+};
 
+export const markChatRead = async (userId: string, chatId: string) => {
+  const pool = getPool();
+  if (pool) {
+    const nowIso = new Date().toISOString();
+    const { rowCount } = await pool.query(
+      `UPDATE "ChatMember"
+       SET "unreadCount" = 0, "lastReadAt" = $3::timestamp
+       WHERE "chatId" = $1 AND "userId" = $2`,
+      [chatId, userId, nowIso],
+    );
+    if (!rowCount) {
+      throw new AppError(403, "You are not a member of this chat", "NOT_CHAT_MEMBER");
+    }
+    return nowIso;
+  }
+
+  await assertChatMember(chatId, userId);
+  const now = new Date();
   await prisma.chatMember.update({
     where: { chatId_userId: { chatId, userId } },
     data: {
       unreadCount: 0,
-      lastReadAt: new Date(),
+      lastReadAt: now,
     },
   });
+  return now.toISOString();
 };

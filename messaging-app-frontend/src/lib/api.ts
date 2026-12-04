@@ -1,7 +1,14 @@
-const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+import type { BootstrapResponse } from "../types";
+
+export const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
 
 let csrfToken: string | null = null;
 let refreshPromise: Promise<void> | null = null;
+let bootstrapPromise: Promise<BootstrapResponse> | null = null;
+
+export const setCsrfToken = (token: string) => {
+  csrfToken = token;
+};
 
 const getCookie = (name: string) =>
   document.cookie
@@ -18,12 +25,35 @@ export const getCsrfToken = async () => {
   }
 
   const response = await fetch(`${API_URL}/api/auth/csrf`, {
-    credentials: "include"
+    credentials: "include",
   });
   if (!response.ok) throw new Error("Unable to prepare secure request");
   const data = (await response.json()) as { csrfToken: string };
   csrfToken = data.csrfToken;
   return csrfToken;
+};
+
+export const fetchBootstrap = async (): Promise<BootstrapResponse> => {
+  const response = await fetch(`${API_URL}/api/auth/bootstrap`, {
+    credentials: "include",
+  });
+  if (!response.ok) throw new Error("Unable to initialize session");
+  const data = (await response.json()) as BootstrapResponse;
+  if (data.csrfToken) setCsrfToken(data.csrfToken);
+  return data;
+};
+
+export const prefetchBootstrap = () => {
+  if (!bootstrapPromise) {
+    bootstrapPromise = fetchBootstrap();
+  }
+  return bootstrapPromise;
+};
+
+export const consumeBootstrap = () => {
+  const current = bootstrapPromise ?? fetchBootstrap();
+  bootstrapPromise = null;
+  return current;
 };
 
 type ApiOptions = Omit<RequestInit, "body"> & {
@@ -39,8 +69,8 @@ const refreshSession = async () => {
         method: "POST",
         credentials: "include",
         headers: {
-          "x-csrf-token": token
-        }
+          "x-csrf-token": token,
+        },
       });
       if (!response.ok) throw new Error("Session expired");
     })().finally(() => {
@@ -77,7 +107,7 @@ export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promi
     method,
     credentials: "include",
     headers,
-    body: requestBody
+    body: requestBody,
   });
 
   if (response.status === 401 && !options.skipRefresh) {

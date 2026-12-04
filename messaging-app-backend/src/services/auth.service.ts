@@ -1,7 +1,13 @@
+import type pg from "pg";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../errors.js";
 import { hashPassword, verifyPassword } from "../auth/password.js";
-import { formatUser } from "./formatters.js";
+import { userProfileCache } from "./cache.js";
+import { formatUser, type UserLike } from "./formatters.js";
+
+const getPool = () => (prisma as unknown as { $pool?: pg.Pool }).$pool;
+
+const userCols = `id, "firstName", "lastName", email, avatar, about, "isOnline", "lastSeen"`;
 
 export const registerUser = async (input: {
   firstName: string;
@@ -9,7 +15,10 @@ export const registerUser = async (input: {
   email: string;
   password: string;
 }) => {
-  const existing = await prisma.user.findUnique({ where: { email: input.email } });
+  const existing = await prisma.user.findUnique({
+    where: { email: input.email },
+    select: { id: true },
+  });
   if (existing) throw new AppError(409, "Email already in use", "EMAIL_IN_USE");
 
   const password = await hashPassword(input.password);
@@ -19,15 +28,40 @@ export const registerUser = async (input: {
       lastName: input.lastName,
       email: input.email,
       passwordHash: password.hash,
-      passwordAlgorithm: password.algorithm
-    }
+      passwordAlgorithm: password.algorithm,
+    },
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      email: true,
+      avatar: true,
+      about: true,
+      isOnline: true,
+      lastSeen: true,
+    },
   });
 
+  userProfileCache.set(user.id, user);
   return formatUser(user);
 };
 
 export const loginUser = async (email: string, password: string) => {
-  const user = await prisma.user.findUnique({ where: { email } });
+  const user = await prisma.user.findUnique({
+    where: { email },
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      email: true,
+      avatar: true,
+      about: true,
+      isOnline: true,
+      lastSeen: true,
+      passwordHash: true,
+      passwordAlgorithm: true,
+    },
+  });
   if (!user) throw new AppError(401, "Invalid email or password", "INVALID_CREDENTIALS");
 
   const isValid = await verifyPassword(password, user.passwordHash, user.passwordAlgorithm);
@@ -39,16 +73,51 @@ export const loginUser = async (email: string, password: string) => {
       where: { id: user.id },
       data: {
         passwordHash: upgraded.hash,
-        passwordAlgorithm: upgraded.algorithm
-      }
+        passwordAlgorithm: upgraded.algorithm,
+      },
     });
   }
 
-  return formatUser(user);
+  const profile = {
+    id: user.id,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    email: user.email,
+    avatar: user.avatar,
+    about: user.about,
+    isOnline: user.isOnline,
+    lastSeen: user.lastSeen,
+  };
+  userProfileCache.set(user.id, profile);
+  return formatUser(profile);
 };
 
 export const getUserById = async (id: string) => {
-  const user = await prisma.user.findUnique({ where: { id } });
+  const cached = userProfileCache.get(id);
+  if (cached) return formatUser(cached);
+
+  let user: UserLike | null;
+  const pool = getPool();
+  if (pool) {
+    const res = await pool.query<UserLike & { email: string }>(
+      `SELECT ${userCols} FROM "User" WHERE id = $1 LIMIT 1`,
+      [id],
+    );
+    user = res.rows[0] ?? null;
+  } else {
+    user = await prisma.user.findUnique({ where: { id } });
+  }
+
   if (!user) throw new AppError(404, "User not found", "USER_NOT_FOUND");
+  userProfileCache.set(id, {
+    id: user.id,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    email: user.email ?? "",
+    avatar: user.avatar ?? null,
+    about: user.about ?? null,
+    isOnline: Boolean(user.isOnline),
+    lastSeen: user.lastSeen ?? new Date(),
+  });
   return formatUser(user);
 };

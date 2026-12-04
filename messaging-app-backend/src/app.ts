@@ -8,6 +8,7 @@ import { allowedOrigins, env } from "./config/env.js";
 import { logger } from "./config/logger.js";
 import { prisma } from "./db/prisma.js";
 import { errorHandler, notFoundHandler } from "./errors.js";
+import { compressJsonMiddleware } from "./middleware/compress.js";
 import { authRouter } from "./routes/auth.routes.js";
 import { chatRouter } from "./routes/chat.routes.js";
 import { userRouter } from "./routes/user.routes.js";
@@ -27,24 +28,29 @@ export const createApp = () => {
       credentials: true,
     }),
   );
+  app.use(compressJsonMiddleware);
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: true }));
   app.use(cookieParser(env.COOKIE_SECRET));
-  app.use((req, res, next) => {
-    const startedAt = Date.now();
-    res.on("finish", () => {
-      logger.info(
-        {
-          method: req.method,
-          path: req.path,
-          statusCode: res.statusCode,
-          durationMs: Date.now() - startedAt,
-        },
-        "request",
-      );
+
+  if (env.NODE_ENV !== "test" && logger.level !== "silent") {
+    app.use((req, res, next) => {
+      const startedAt = Date.now();
+      res.on("finish", () => {
+        logger.info(
+          {
+            method: req.method,
+            path: req.path,
+            statusCode: res.statusCode,
+            durationMs: Date.now() - startedAt,
+          },
+          "request",
+        );
+      });
+      next();
     });
-    next();
-  });
+  }
+
   app.use(
     rateLimit({
       windowMs: 15 * 60 * 1000,

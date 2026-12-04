@@ -9,47 +9,59 @@ export type User = {
   lastSeen?: string;
 };
 
-export type ChatMember = {
-  id: string;
-  role: "OWNER" | "MEMBER";
-  joinedAt: string;
-  lastReadAt?: string | null;
-  unreadCount: number;
-  user: User;
-};
+export type SenderSummary = Pick<User, "id" | "firstName" | "lastName" | "avatar">;
+
+export type UsersMap = Record<string, User>;
 
 export type Message = {
   id: string;
-  chatId: string;
+  chatId?: string;
   senderId: string;
   content: string;
   type: "TEXT" | "IMAGE" | "VIDEO" | "AUDIO" | "FILE";
   status: "SENDING" | "SENT" | "DELIVERED" | "READ" | "FAILED";
   clientMessageId?: string | null;
   createdAt: string;
-  updatedAt?: string;
   media?: {
     url: string;
-    publicId?: string | null;
     mimeType?: string | null;
     size?: number | null;
   } | null;
-  sender?: User;
+  sender?: SenderSummary;
 };
 
 export type Chat = {
   id: string;
   name: string;
   isGroup: boolean;
-  createdAt: string;
-  updatedAt: string;
   lastMessageAt: string;
   unreadCount: number;
-  members: ChatMember[];
+  memberIds: string[];
   lastMessage: Message | null;
+};
+
+export type ChatsResponse = {
+  chats: Chat[];
+  users: UsersMap;
 };
 
 export type MessagesPage = {
   messages: Message[];
+  senders?: Record<string, SenderSummary>;
   nextCursor: string | null;
 };
+
+export type BootstrapResponse =
+  | {
+      authenticated: false;
+      csrfToken: string;
+    }
+  | {
+      authenticated: true;
+      csrfToken: string;
+      user: User;
+      chats: Chat[];
+      users: UsersMap;
+      activeChatId: string | null;
+      activeMessages: MessagesPage | null;
+    };

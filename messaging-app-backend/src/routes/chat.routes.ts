@@ -5,16 +5,15 @@ import {
   directChatSchema,
   groupChatSchema,
   messageSchema,
-  messagesQuerySchema
+  messagesQuerySchema,
 } from "../schemas.js";
 import {
-  getChatMemberIds,
   getMessages,
   listChats,
   markChatRead,
-  sendMessage,
+  sendMessageFast,
   startDirectChat,
-  startGroupChat
+  startGroupChat,
 } from "../services/chat.service.js";
 import { emitChatRead, emitMessageCreated } from "../realtime/socket.js";
 
@@ -24,22 +23,22 @@ chatRouter.use(requireAuth);
 
 chatRouter.get("/chats", async (req, res) => {
   const user = getCurrentUser(req);
-  const chats = await listChats(user.id);
-  res.json({ chats });
+  const result = await listChats(user.id);
+  res.json(result);
 });
 
 chatRouter.post("/chats/direct", async (req, res) => {
   const user = getCurrentUser(req);
   const input = directChatSchema.parse(req.body);
-  const chat = await startDirectChat(user.id, input.otherUserId);
-  res.status(201).json({ chat });
+  const result = await startDirectChat(user.id, input.otherUserId);
+  res.status(201).json(result);
 });
 
 chatRouter.post("/chats/group", async (req, res) => {
   const user = getCurrentUser(req);
   const input = groupChatSchema.parse(req.body);
-  const chat = await startGroupChat(user.id, input.name, input.memberIds);
-  res.status(201).json({ chat });
+  const result = await startGroupChat(user.id, input.name, input.memberIds);
+  res.status(201).json(result);
 });
 
 chatRouter.get("/chats/:chatId/messages", async (req, res) => {
@@ -50,25 +49,28 @@ chatRouter.get("/chats/:chatId/messages", async (req, res) => {
   res.json(result);
 });
 
-chatRouter.post("/chats/:chatId/messages", imageUpload.single("image"), async (req, res) => {
-  const user = getCurrentUser(req);
-  const chatId = String(req.params.chatId);
-  const input = messageSchema.parse(req.body);
-  const message = await sendMessage(user.id, chatId, {
-    content: input.content,
-    type: input.type,
-    clientMessageId: input.clientMessageId,
-    file: req.file
-  });
-  const memberIds = await getChatMemberIds(chatId);
-  emitMessageCreated(message, memberIds);
-  res.status(201).json({ message });
-});
+chatRouter.post(
+  "/chats/:chatId/messages",
+  imageUpload.single("image"),
+  async (req, res) => {
+    const user = getCurrentUser(req);
+    const chatId = String(req.params.chatId);
+    const input = messageSchema.parse(req.body);
+    const { message, memberIds } = await sendMessageFast(user.id, chatId, {
+      content: input.content,
+      type: input.type,
+      clientMessageId: input.clientMessageId,
+      file: req.file,
+    });
+    emitMessageCreated(message, memberIds);
+    res.status(201).json({ message });
+  },
+);
 
 chatRouter.post("/chats/:chatId/read", async (req, res) => {
   const user = getCurrentUser(req);
   const chatId = String(req.params.chatId);
-  await markChatRead(user.id, chatId);
-  emitChatRead(chatId, user.id);
+  const readAt = await markChatRead(user.id, chatId);
+  emitChatRead(chatId, user.id, readAt);
   res.status(204).send();
 });

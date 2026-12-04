@@ -1,27 +1,36 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { RouterProvider } from "react-router-dom";
 import { AuthProvider } from "./contexts/AuthProvider";
-import router from "./routes";
+import { prefetchBootstrap } from "./lib/api";
+import { AppRoutes, loadAuthPage, loadWorkspace } from "./routes";
 import "./index.css";
+
+prefetchBootstrap();
+
+const path = window.location.pathname;
+if (path === "/login" || path === "/sign-up") {
+  void loadAuthPage();
+} else {
+  void loadWorkspace();
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 20_000,
       refetchOnWindowFocus: false,
-      retry: 1
-    }
-  }
+      retry: 1,
+    },
+  },
 });
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <RouterProvider router={router} />
+        <AppRoutes />
       </AuthProvider>
     </QueryClientProvider>
-  </StrictMode>
+  </StrictMode>,
 );
