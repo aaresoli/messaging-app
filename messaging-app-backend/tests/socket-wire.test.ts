@@ -55,6 +55,7 @@ vi.mock("../src/services/cache.js", () => ({
 }));
 
 vi.mock("../src/services/chat.service.js", () => ({
+  getChatMemberIds: vi.fn(async (chatId: string) => chatMemberships.get(chatId) ?? []),
   assertChatMember: vi.fn(async (chatId: string, userId: string) => {
     const members = chatMemberships.get(chatId) ?? [];
     if (!members.includes(userId)) {
@@ -207,9 +208,11 @@ describe("socket wire codec", () => {
         createdAt: ts,
       },
       0,
+      1,
+      42,
       false,
     );
-    expect(msgTuple).toEqual([uuidToB64(U1), 0, uuidToB64(U2), "hello", tsMs, 0]);
+    expect(msgTuple).toEqual([uuidToB64(U1), 0, 1, "hello", 42]);
 
     const imgTuple = encodeWireMessageNew(
       {
@@ -224,6 +227,8 @@ describe("socket wire codec", () => {
         media: { url: "https://cdn/img.png", mimeType: "image/png", size: 42 },
       },
       0,
+      uuidToB64(U2),
+      tsMs,
       true,
     );
     expect(imgTuple).toEqual([
@@ -237,19 +242,19 @@ describe("socket wire codec", () => {
       ["https://cdn/img.png", "image/png", 42],
     ]);
 
-    expect(encodeWireChatUpdated({ id: U1, senderId: U2, content: "hi", type: "TEXT", status: "SENT", createdAt: ts }, uuidToB64(C1))).toEqual([
-      uuidToB64(C1),
-      uuidToB64(U1),
-      uuidToB64(U2),
-      "hi",
-      tsMs,
-      0,
-    ]);
+    expect(
+      encodeWireChatUpdated(
+        { id: U1, senderId: U2, content: "hi", type: "TEXT", status: "SENT", createdAt: ts },
+        uuidToB64(C1),
+        1,
+        42,
+      ),
+    ).toEqual([uuidToB64(C1), uuidToB64(U1), 1, "hi", 42]);
 
-    expect(encodeSendAck(U1, ts, "SENT")).toEqual([1, uuidToB64(U1), tsMs]);
+    expect(encodeSendAck(U1, ts, "SENT", tsMs - 55)).toEqual([1, uuidToB64(U1), 55]);
     expect(encodeSendAck(U1, ts, "READ")).toEqual([1, uuidToB64(U1), tsMs, 2]);
-    expect(encodeWirePresence(U1, true, new Date(tsMs))).toEqual([uuidToB64(U1), 1]);
-    expect(encodeWirePresence(U1, false, new Date(tsMs))).toEqual([uuidToB64(U1), 0, tsMs]);
+    expect(encodeWirePresence(0, true, new Date(tsMs))).toEqual([0, 1]);
+    expect(encodeWirePresence(0, false, new Date(tsMs), tsMs - 99)).toEqual([0, 0, 99]);
   });
 });
 
@@ -301,18 +306,18 @@ describe("socket.io wire protocol & scoped presence integration", () => {
     activeClients.push(c1);
     await wait(80);
 
-    // U1 shares C1 with U2 only (not U3 or U4)
-    expect(u2Events).toEqual([[uuidToB64(U1), 1]]);
+    // U1 shares C1 with U2 only (not U3 or U4); first pu defines [userAlias, userB64]
+    expect(u2Events).toEqual([[[0, uuidToB64(U1)], 1]]);
     expect(u3Events).toEqual([]);
     expect(u4Events).toEqual([]);
 
-    // Disconnect U1 and verify offline presence after 1500ms debounce goes only to U2
+    // Disconnect U1 and verify offline presence after 1500ms debounce uses integer userAlias 0
     c1.disconnect();
     await wait(1650);
 
     expect(u2Events).toHaveLength(2);
-    const offlineEvent = u2Events[1] as [string, number, number];
-    expect(offlineEvent[0]).toBe(uuidToB64(U1));
+    const offlineEvent = u2Events[1] as [number, number, number];
+    expect(offlineEvent[0]).toBe(0);
     expect(offlineEvent[1]).toBe(0);
     expect(typeof offlineEvent[2]).toBe("number");
     expect(u3Events).toEqual([]);
@@ -333,14 +338,22 @@ describe("socket.io wire protocol & scoped presence integration", () => {
     const c5 = await connectClient(srv.port, U5, { wireV2: false }); // legacy w=1 unjoined
     activeClients.push(c1, c2, c5);
 
-    const joinAck1 = await new Promise<unknown>((resolve) =>
+    const joinAck1 = (await new Promise<unknown>((resolve) =>
       c1.emit(WIRE_EVENT.CHAT_JOIN, [uuidToB64(C1)], resolve),
-    );
-    const joinAck2 = await new Promise<unknown>((resolve) =>
+    )) as [number, number, number, Array<[number, string]>];
+    const joinAck2 = (await new Promise<unknown>((resolve) =>
       c2.emit(WIRE_EVENT.CHAT_JOIN, [uuidToB64(C1)], resolve),
-    );
-    expect(joinAck1).toEqual([1, 0]);
-    expect(joinAck2).toEqual([1, 0]);
+    )) as [number, number, number, Array<[number, string]>];
+    expect(joinAck1[0]).toBe(1);
+    expect(joinAck1[1]).toBe(0);
+    expect(typeof joinAck1[2]).toBe("number");
+    const u1AliasOnC1 = joinAck1[3].find(([, b]) => b === uuidToB64(U1))?.[0];
+    expect(typeof u1AliasOnC1).toBe("number");
+    expect(joinAck2[0]).toBe(1);
+    expect(joinAck2[1]).toBe(0);
+    const u1AliasOnC2 = joinAck2[3]?.find(([, b]) => b === uuidToB64(U1))?.[0] ?? 0;
+    const t0_c1 = joinAck1[2];
+    const t0_c2 = joinAck2[2];
 
     const c2TypingStart = new Promise<unknown>((resolve) =>
       c2.once(WIRE_EVENT.TYPING_START, resolve),
@@ -350,8 +363,8 @@ describe("socket.io wire protocol & scoped presence integration", () => {
     );
     c1.emit(WIRE_EVENT.TYPING_START, 0);
     c1.emit(WIRE_EVENT.TYPING_STOP, 0);
-    expect(await c2TypingStart).toEqual([0, uuidToB64(U1)]);
-    expect(await c2TypingStop).toEqual([0, uuidToB64(U1)]);
+    expect(await c2TypingStart).toEqual([0, u1AliasOnC2]);
+    expect(await c2TypingStop).toEqual([0, u1AliasOnC2]);
 
     const c2MsgPromise = new Promise<unknown>((resolve) =>
       c2.once(WIRE_EVENT.MESSAGE_NEW, resolve),
@@ -368,15 +381,16 @@ describe("socket.io wire protocol & scoped presence integration", () => {
     const ackArr = sendAck as [number, string, number];
     expect(ackArr[0]).toBe(1);
     expect(ackArr[1]).toHaveLength(22);
+    const msgTsMs = Date.parse("2026-05-27T10:00:00.123Z");
+    expect(t0_c1 + ackArr[2]).toBe(msgTsMs);
 
     const c2Msg = (await c2MsgPromise) as unknown[];
     expect(c2Msg).toEqual([
       ackArr[1],
       0,
-      uuidToB64(U1),
+      u1AliasOnC2,
       "Compact hello!",
-      Date.parse("2026-05-27T10:00:00.123Z"),
-      0,
+      msgTsMs - t0_c2,
     ]);
 
     const c5Updated = (await c5UpdatedPromise) as {
@@ -393,8 +407,8 @@ describe("socket.io wire protocol & scoped presence integration", () => {
     c1.emit(WIRE_EVENT.MESSAGE_READ, 0);
     expect(await c2ReadPromise).toEqual([
       0,
-      uuidToB64(U1),
-      Date.parse("2026-05-27T10:05:00.000Z"),
+      u1AliasOnC2,
+      Date.parse("2026-05-27T10:05:00.000Z") - t0_c2,
     ]);
 
     c1.disconnect();

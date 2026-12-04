@@ -9,6 +9,7 @@ import { chatIdSchema, socketTextMessageSchema } from "../schemas.js";
 import { invalidateUserProfile } from "../services/cache.js";
 import {
   assertChatMember,
+  getChatMemberIds,
   markChatRead,
   sendMessageFast,
 } from "../services/chat.service.js";
@@ -22,7 +23,10 @@ import {
   encodeWirePresence,
   toEpochMs,
   uuidToB64,
+  type WireJoinAck,
   type WireMessageLike,
+  type WireUserPair,
+  type WireUserRef,
 } from "./socketWire.js";
 
 let io: Server | null = null;
@@ -36,9 +40,13 @@ type SocketWireData = {
   user?: { id: string; email: string };
   joinedChatIds?: Set<string>;
   wireVersion?: number;
+  t0Ms?: number;
+  t0Sent?: boolean;
   chatToAlias?: Map<string, number>;
   aliasToChat?: Map<number, string>;
   nextAliasId?: number;
+  userToAlias?: Map<string, number>;
+  nextUserAliasId?: number;
 };
 
 const isWireV2Socket = (socket: { data: SocketWireData }) =>
@@ -69,6 +77,38 @@ const getOrCreateChatAlias = (socket: { data: SocketWireData }, chatId: string) 
   socket.data.chatToAlias.set(chatId, aliasId);
   socket.data.aliasToChat.set(aliasId, chatId);
   return aliasId;
+};
+
+const registerUserAlias = (
+  socket: { data: SocketWireData },
+  userId: string,
+): { alias: number; isNew: boolean } => {
+  if (!socket.data.userToAlias) socket.data.userToAlias = new Map();
+  const existing = socket.data.userToAlias.get(userId);
+  if (existing !== undefined) return { alias: existing, isNew: false };
+  const alias = socket.data.nextUserAliasId ?? 0;
+  socket.data.nextUserAliasId = alias + 1;
+  socket.data.userToAlias.set(userId, alias);
+  return { alias, isNew: true };
+};
+
+const encodeUserRefForSocket = (
+  socket: { data: SocketWireData },
+  userId: string,
+): WireUserRef => {
+  const { alias, isNew } = registerUserAlias(socket, userId);
+  return isNew ? [alias, uuidToB64(userId)] : alias;
+};
+
+const encodeTsForSocket = (
+  socket: { data: SocketWireData },
+  ts: Date | string | number | undefined,
+): number => {
+  const ms = toEpochMs(ts);
+  if (socket.data.t0Sent && socket.data.t0Ms !== undefined) {
+    return ms - socket.data.t0Ms;
+  }
+  return ms;
 };
 
 const resolveChatRef = (socket: { data: SocketWireData }, ref: unknown): string | null => {
@@ -140,7 +180,6 @@ const emitPresenceToPeers = async (
   const peerIds = await getPeerUserIds(userId);
   if (!io || peerIds.length === 0) return;
 
-  let wirePayload: ReturnType<typeof encodeWirePresence> | undefined;
   let legacyPayload:
     | { userId: string; isOnline: boolean; lastSeen: string }
     | undefined;
@@ -153,8 +192,12 @@ const emitPresenceToPeers = async (
       const target = io.sockets.sockets.get(socketId);
       if (!target) continue;
       if (isWireV2Socket(target)) {
-        wirePayload ??= encodeWirePresence(userId, isOnline, lastSeen);
-        target.emit(WIRE_EVENT.PRESENCE_UPDATE, wirePayload);
+        const userRef = encodeUserRefForSocket(target, userId);
+        const tsVal = encodeTsForSocket(target, lastSeen);
+        target.emit(
+          WIRE_EVENT.PRESENCE_UPDATE,
+          encodeWirePresence(userRef, isOnline, tsVal),
+        );
       } else {
         legacyPayload ??= {
           userId,
@@ -178,7 +221,6 @@ const emitTypingToRoom = (
   const roomSockets = io.sockets.adapter.rooms.get(chatRoom(chatId));
   if (!roomSockets) return;
 
-  let userB64: string | undefined;
   let chatB64: string | undefined;
   let legacyPayload: { chatId: string; userId: string } | undefined;
 
@@ -187,10 +229,10 @@ const emitTypingToRoom = (
     const target = io.sockets.sockets.get(socketId);
     if (!target) continue;
     if (isWireV2Socket(target)) {
-      userB64 ??= uuidToB64(userId);
       const alias = getChatAlias(target, chatId);
       const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
-      target.emit(wireEvent, [chatRef, userB64]);
+      const userRef = encodeUserRefForSocket(target, userId);
+      target.emit(wireEvent, [chatRef, userRef]);
     } else {
       legacyPayload ??= { chatId, userId };
       target.emit(legacyEvent, legacyPayload);
@@ -235,6 +277,10 @@ export const attachSocketServer = (server: HttpServer) => {
     const queryW = socket.handshake.query?.w;
     const wireV2 = authW === 2 || authW === "2" || queryW === "2";
     socket.data.wireVersion = wireV2 ? WIRE_VERSION : 1;
+    if (wireV2) {
+      socket.data.t0Ms = Date.now();
+      socket.data.t0Sent = false;
+    }
 
     socket.join(userRoom(user.id));
 
@@ -251,7 +297,32 @@ export const attachSocketServer = (server: HttpServer) => {
           joinedChats(socket).add(chatId);
           if (typeof ack === "function") {
             const aliasId = getOrCreateChatAlias(socket, chatId);
-            ack([1, aliasId]);
+            const newMembers: WireUserPair[] = [];
+            try {
+              if (typeof getChatMemberIds === "function") {
+                const memberIds = await getChatMemberIds(chatId);
+                for (const memberId of memberIds) {
+                  const { alias, isNew } = registerUserAlias(socket, memberId);
+                  if (isNew) newMembers.push([alias, uuidToB64(memberId)]);
+                }
+              }
+            } catch {
+              // Fallback: user aliases will self-define on first event
+            }
+
+            let joinAck: WireJoinAck;
+            if (!socket.data.t0Sent) {
+              socket.data.t0Sent = true;
+              const t0Ms = socket.data.t0Ms as number;
+              joinAck =
+                newMembers.length > 0
+                  ? [1, aliasId, t0Ms, newMembers]
+                  : [1, aliasId, t0Ms];
+            } else {
+              joinAck =
+                newMembers.length > 0 ? [1, aliasId, newMembers] : [1, aliasId];
+            }
+            ack(joinAck);
           }
         } catch {
           if (typeof ack === "function") ack([0, "Unable to join chat"]);
@@ -318,7 +389,8 @@ export const attachSocketServer = (server: HttpServer) => {
           });
           emitMessageCreated(message as WireMessageLike, memberIds, socket);
           if (typeof ack === "function") {
-            ack(encodeSendAck(message.id, message.createdAt, message.status));
+            const t0Ms = socket.data.t0Sent ? socket.data.t0Ms : undefined;
+            ack(encodeSendAck(message.id, message.createdAt, message.status, t0Ms));
           }
         } catch {
           if (typeof ack === "function") ack([0, "Message failed"]);
@@ -336,7 +408,7 @@ export const attachSocketServer = (server: HttpServer) => {
           chatIdSchema.parse({ chatId });
           const readAt = await markChatRead(user.id, chatId);
           emitChatRead(chatId, user.id, readAt, socket);
-          if (typeof ack === "function") ack([1, toEpochMs(readAt)]);
+          if (typeof ack === "function") ack([1, encodeTsForSocket(socket, readAt)]);
         } catch {
           if (typeof ack === "function") ack([0]);
         }
@@ -487,13 +559,15 @@ export const emitMessageCreated = (
       if (isWireV2Socket(target)) {
         const alias = getChatAlias(target, chatId);
         const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
+        const senderRef = encodeUserRefForSocket(target, message.senderId);
+        const tsVal = encodeTsForSocket(target, message.createdAt);
         const targetUser = (target.data as SocketWireData).user;
         const includeClientMsgId =
           Boolean(message.clientMessageId) &&
           (!senderSocket || targetUser?.id === message.senderId);
         target.emit(
           WIRE_EVENT.MESSAGE_NEW,
-          encodeWireMessageNew(message, chatRef, includeClientMsgId),
+          encodeWireMessageNew(message, chatRef, senderRef, tsVal, includeClientMsgId),
         );
       } else {
         target.emit("message:new", message);
@@ -516,9 +590,11 @@ export const emitMessageCreated = (
       if (isWireV2Socket(target)) {
         const alias = getChatAlias(target, chatId);
         const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
+        const senderRef = encodeUserRefForSocket(target, message.senderId);
+        const tsVal = encodeTsForSocket(target, message.createdAt);
         target.emit(
           WIRE_EVENT.CHAT_UPDATED,
-          encodeWireChatUpdated(message, chatRef),
+          encodeWireChatUpdated(message, chatRef, senderRef, tsVal),
         );
       } else {
         legacyUpdatedPayload ??= { chatId, lastMessage: message };
@@ -540,8 +616,6 @@ export const emitChatRead = (
   if (!roomSockets) return;
 
   let chatB64: string | undefined;
-  let userB64: string | undefined;
-  let readAtMs: number | undefined;
   let legacyPayload: { chatId: string; userId: string; readAt: string } | undefined;
 
   for (const socketId of roomSockets) {
@@ -551,9 +625,9 @@ export const emitChatRead = (
     if (isWireV2Socket(target)) {
       const alias = getChatAlias(target, chatId);
       const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
-      userB64 ??= uuidToB64(userId);
-      readAtMs ??= toEpochMs(readAt);
-      target.emit(WIRE_EVENT.MESSAGE_READ, [chatRef, userB64, readAtMs]);
+      const userRef = encodeUserRefForSocket(target, userId);
+      const readAtVal = encodeTsForSocket(target, readAt);
+      target.emit(WIRE_EVENT.MESSAGE_READ, [chatRef, userRef, readAtVal]);
     } else {
       legacyPayload ??= { chatId, userId, readAt };
       target.emit("message:read", legacyPayload);

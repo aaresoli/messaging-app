@@ -102,6 +102,9 @@ export const toEpochMs = (ts: Date | string | number | undefined): number => {
   return Date.now();
 };
 
+export type WireUserPair = [alias: number, userB64: string];
+export type WireUserRef = number | WireUserPair | string;
+
 export type WireMediaTuple =
   | [url: string]
   | [url: string, mimeType: string | null]
@@ -127,26 +130,33 @@ export type WireMessageNewTuple =
   | [
       idB64: string,
       chatRef: string | number,
-      senderB64: string,
+      senderRef: WireUserRef,
       content: string,
-      tsMs: number,
+      tsVal: number,
+    ]
+  | [
+      idB64: string,
+      chatRef: string | number,
+      senderRef: WireUserRef,
+      content: string,
+      tsVal: number,
       flags: number,
     ]
   | [
       idB64: string,
       chatRef: string | number,
-      senderB64: string,
+      senderRef: WireUserRef,
       content: string,
-      tsMs: number,
+      tsVal: number,
       flags: number,
       clientMsgB64: string | null,
     ]
   | [
       idB64: string,
       chatRef: string | number,
-      senderB64: string,
+      senderRef: WireUserRef,
       content: string,
-      tsMs: number,
+      tsVal: number,
       flags: number,
       clientMsgB64: string | null,
       media: WireMediaTuple,
@@ -156,36 +166,49 @@ export type WireChatUpdatedTuple =
   | [
       chatRef: string | number,
       idB64: string,
-      senderB64: string,
+      senderRef: WireUserRef,
       content: string,
-      tsMs: number,
+      tsVal: number,
+    ]
+  | [
+      chatRef: string | number,
+      idB64: string,
+      senderRef: WireUserRef,
+      content: string,
+      tsVal: number,
       flags: number,
     ]
   | [
       chatRef: string | number,
       idB64: string,
-      senderB64: string,
+      senderRef: WireUserRef,
       content: string,
-      tsMs: number,
+      tsVal: number,
       flags: number,
       media: WireMediaTuple,
     ];
 
 export type WirePresenceTuple =
-  | [userB64: string, online: 1]
-  | [userB64: string, online: 0, lastSeenMs: number];
+  | [userRef: WireUserRef, online: 1]
+  | [userRef: WireUserRef, online: 0, lastSeenVal: number];
 
-export type WireTypingTuple = [chatRef: string | number, userB64: string];
+export type WireTypingTuple = [chatRef: string | number, userRef: WireUserRef];
 
 export type WireReadTuple = [
   chatRef: string | number,
-  userB64: string,
-  readAtMs: number,
+  userRef: WireUserRef,
+  readAtVal: number,
 ];
 
 export type WireSendAck =
-  | [ok: 1, idB64: string, tsMs: number]
-  | [ok: 1, idB64: string, tsMs: number, statusIdx: number]
+  | [ok: 1, idB64: string, tsVal: number]
+  | [ok: 1, idB64: string, tsVal: number, statusIdx: number]
+  | [ok: 0, message?: string];
+
+export type WireJoinAck =
+  | [ok: 1, chatAlias: number]
+  | [ok: 1, chatAlias: number, t0OrMembers: number | WireUserPair[]]
+  | [ok: 1, chatAlias: number, t0Ms: number, members: WireUserPair[]]
   | [ok: 0, message?: string];
 
 const encodeMedia = (
@@ -204,12 +227,12 @@ const encodeMedia = (
 export const encodeWireMessageNew = (
   message: WireMessageLike,
   chatRef: string | number,
+  senderRef: WireUserRef = uuidToB64(message.senderId),
+  tsVal: number = toEpochMs(message.createdAt),
   includeClientMessageId = false,
 ): WireMessageNewTuple => {
   const idB64 = uuidToB64(message.id);
-  const senderB64 = uuidToB64(message.senderId);
   const content = message.content ?? "";
-  const tsMs = toEpochMs(message.createdAt);
   const flags = encodeMsgFlags(message.type, message.status);
   const clientMsgB64 =
     includeClientMessageId && message.clientMessageId
@@ -218,50 +241,61 @@ export const encodeWireMessageNew = (
   const media = encodeMedia(message.media);
 
   if (media) {
-    return [idB64, chatRef, senderB64, content, tsMs, flags, clientMsgB64, media];
+    return [idB64, chatRef, senderRef, content, tsVal, flags, clientMsgB64, media];
   }
   if (clientMsgB64 !== null) {
-    return [idB64, chatRef, senderB64, content, tsMs, flags, clientMsgB64];
+    return [idB64, chatRef, senderRef, content, tsVal, flags, clientMsgB64];
   }
-  return [idB64, chatRef, senderB64, content, tsMs, flags];
+  if (flags !== 0) {
+    return [idB64, chatRef, senderRef, content, tsVal, flags];
+  }
+  return [idB64, chatRef, senderRef, content, tsVal];
 };
 
 export const encodeWireChatUpdated = (
   message: WireMessageLike,
   chatRef: string | number,
+  senderRef: WireUserRef = uuidToB64(message.senderId),
+  tsVal: number = toEpochMs(message.createdAt),
 ): WireChatUpdatedTuple => {
   const idB64 = uuidToB64(message.id);
-  const senderB64 = uuidToB64(message.senderId);
   const content = message.content ?? "";
-  const tsMs = toEpochMs(message.createdAt);
   const flags = encodeMsgFlags(message.type, message.status);
   const media = encodeMedia(message.media);
 
   if (media) {
-    return [chatRef, idB64, senderB64, content, tsMs, flags, media];
+    return [chatRef, idB64, senderRef, content, tsVal, flags, media];
   }
-  return [chatRef, idB64, senderB64, content, tsMs, flags];
+  if (flags !== 0) {
+    return [chatRef, idB64, senderRef, content, tsVal, flags];
+  }
+  return [chatRef, idB64, senderRef, content, tsVal];
 };
 
 export const encodeSendAck = (
   id: string,
-  createdAt: Date | string,
+  createdAt: Date | string | number,
   status: string,
+  t0Ms?: number,
 ): WireSendAck => {
   const idB64 = uuidToB64(id);
   const tsMs = toEpochMs(createdAt);
+  const tsVal = t0Ms !== undefined ? tsMs - t0Ms : tsMs;
   const sIdx = MSG_STATUSES.indexOf(status as WireMessageStatus);
   if (sIdx > 0) {
-    return [1, idB64, tsMs, sIdx];
+    return [1, idB64, tsVal, sIdx];
   }
-  return [1, idB64, tsMs];
+  return [1, idB64, tsVal];
 };
 
 export const encodeWirePresence = (
-  userId: string,
+  userRef: WireUserRef,
   isOnline: boolean,
-  lastSeen: Date,
+  lastSeen: Date | number,
+  t0Ms?: number,
 ): WirePresenceTuple => {
-  const userB64 = uuidToB64(userId);
-  return isOnline ? [userB64, 1] : [userB64, 0, lastSeen.getTime()];
+  if (isOnline) return [userRef, 1];
+  const ms = typeof lastSeen === "number" ? lastSeen : lastSeen.getTime();
+  const tsVal = t0Ms !== undefined ? ms - t0Ms : ms;
+  return [userRef, 0, tsVal];
 };
