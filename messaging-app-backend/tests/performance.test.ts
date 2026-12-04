@@ -100,6 +100,7 @@ describe("performance infrastructure", () => {
       payload,
     );
     expect(second.statusCode).toBe(304);
+    expect(second.headers.get("cache-control")).toBeUndefined();
     expect(second.body).toBeUndefined();
   });
 
@@ -229,27 +230,39 @@ describe("performance infrastructure", () => {
     expect(() => verifyRefreshToken(access)).toThrow();
     expect(() => verifyAccessToken(`${access.slice(0, -1)}X`)).toThrow();
 
-    const setCalls: Array<{ name: string; opts: Record<string, unknown> }> = [];
-    const clearCalls: Array<{ name: string; opts: Record<string, unknown> }> = [];
+    const headersMap = new Map<string, string | string[]>();
     const fakeRes = {
-      cookie(name: string, _val: string, opts: Record<string, unknown>) {
-        setCalls.push({ name, opts });
+      getHeader(name: string) {
+        return headersMap.get(name.toLowerCase());
       },
-      clearCookie(name: string, opts: Record<string, unknown>) {
-        clearCalls.push({ name, opts });
+      setHeader(name: string, val: string | string[]) {
+        headersMap.set(name.toLowerCase(), val);
       },
     } as unknown as Response;
 
     setAuthCookies(fakeRes, { id: userId, email: "alice@example.com" });
-    clearAuthCookies(fakeRes);
+    const setCookies = headersMap.get("set-cookie") as string[];
+    expect(setCookies).toHaveLength(2);
+    expect(setCookies[0]).toContain(`${ACCESS_COOKIE}=`);
+    expect(setCookies[0]).toContain("Max-Age=900");
+    expect(setCookies[0]).toContain("Path=/");
+    expect(setCookies[0]).not.toContain("Expires=");
+    expect(setCookies[1]).toContain(`${REFRESH_COOKIE}=`);
+    expect(setCookies[1]).toContain("Max-Age=604800");
+    expect(setCookies[1]).toContain(`Path=${REFRESH_COOKIE_PATH}`);
+    expect(setCookies[1]).not.toContain("Expires=");
 
-    expect(setCalls.find((c) => c.name === ACCESS_COOKIE)?.opts.path).toBe("/");
-    expect(setCalls.find((c) => c.name === REFRESH_COOKIE)?.opts.path).toBe(REFRESH_COOKIE_PATH);
-    expect(clearCalls.find((c) => c.name === ACCESS_COOKIE)?.opts.path).toBe("/");
-    expect(clearCalls.find((c) => c.name === REFRESH_COOKIE)?.opts.path).toBe(REFRESH_COOKIE_PATH);
+    headersMap.clear();
+    clearAuthCookies(fakeRes);
+    const clearCookies = headersMap.get("set-cookie") as string[];
+    expect(clearCookies).toHaveLength(2);
+    expect(clearCookies[0]).toContain(`${ACCESS_COOKIE}=; Max-Age=0; Path=/`);
+    expect(clearCookies[0]).not.toContain("Expires=");
+    expect(clearCookies[1]).toContain(`${REFRESH_COOKIE}=; Max-Age=0; Path=${REFRESH_COOKIE_PATH}`);
+    expect(clearCookies[1]).not.toContain("Expires=");
   });
 
-  it("strips document-only helmet/ratelimit headers and supports X-Wire: 3 + 304 without Cache-Control", async () => {
+  it("strips document-only helmet/XSS/CORS-without-Origin headers and skips ETag on unauth bootstrap", async () => {
     const app = createApp();
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -257,6 +270,18 @@ describe("performance infrastructure", () => {
     const baseUrl = `http://127.0.0.1:${addr.port}`;
 
     try {
+      // Request WITHOUT Origin header emits zero CORS headers
+      const bootSameOrigin = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        headers: { "x-wire": "3" },
+      });
+      expect(bootSameOrigin.status).toBe(200);
+      expect(bootSameOrigin.headers.get("access-control-allow-origin")).toBeNull();
+      expect(bootSameOrigin.headers.get("access-control-allow-credentials")).toBeNull();
+      expect(bootSameOrigin.headers.get("access-control-expose-headers")).toBeNull();
+      expect(bootSameOrigin.headers.get("etag")).toBeNull();
+      expect(bootSameOrigin.headers.get("cache-control")).toBeNull();
+
+      // Request WITH allowed Origin header emits CORS + minimal headers
       const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
         headers: { "x-wire": "3", origin: "http://localhost:5173" },
       });
@@ -270,33 +295,26 @@ describe("performance infrastructure", () => {
       expect(bootRes.headers.get("cross-origin-resource-policy")).toBeNull();
       expect(bootRes.headers.get("referrer-policy")).toBeNull();
       expect(bootRes.headers.get("x-frame-options")).toBeNull();
+      expect(bootRes.headers.get("x-xss-protection")).toBeNull();
       expect(bootRes.headers.get("strict-transport-security")).toBeNull();
       expect(bootRes.headers.get("ratelimit-limit")).toBeNull();
       expect(bootRes.headers.get("x-content-type-options")).toBe("nosniff");
       expect(bootRes.headers.get("x-wire")).toBeNull();
+      expect(bootRes.headers.get("etag")).toBeNull();
+      expect(bootRes.headers.get("cache-control")).toBeNull();
       expect(bootRes.headers.get("content-type")).toBe("application/x-w3");
+      expect(bootRes.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
 
-      const etag = bootRes.headers.get("etag");
-      expect(etag).toBeTruthy();
       const setCookies = bootRes.headers.getSetCookie();
       const csrfCookieEntry = setCookies.find((c) => c.startsWith(`${CSRF_COOKIE}=`));
       expect(csrfCookieEntry).toContain(`Path=${CSRF_COOKIE_PATH}`);
+      expect(csrfCookieEntry).toContain("Max-Age=86400");
+      expect(csrfCookieEntry).not.toContain("Expires=");
       const csrfCookie = csrfCookieEntry?.split(";")[0];
       expect(csrfCookie).toBeTruthy();
 
       const wire3Buf = new Uint8Array(await bootRes.arrayBuffer());
       expect(decodeWire3(wire3Buf)).toMatchObject({ authenticated: false });
-
-      const revalRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
-        headers: {
-          "x-wire": "3",
-          "if-none-match": etag!,
-          cookie: csrfCookie!,
-        },
-      });
-      expect(revalRes.status).toBe(304);
-      expect(revalRes.headers.get("cache-control")).toBeNull();
-      expect(await revalRes.text()).toBe("");
 
       // Backwards compatibility: X-Wire: 2 JSON still works
       const bootV2 = await fetch(`${baseUrl}/api/auth/bootstrap`, {
@@ -304,6 +322,7 @@ describe("performance infrastructure", () => {
       });
       expect(bootV2.status).toBe(200);
       expect(bootV2.headers.get("x-wire")).toBe("2");
+      expect(bootV2.headers.get("etag")).toBeNull();
       expect(await bootV2.json()).toMatchObject({ w: 2, k: "b", a: 0 });
 
       const preflight = await fetch(`${baseUrl}/api/chats`, {

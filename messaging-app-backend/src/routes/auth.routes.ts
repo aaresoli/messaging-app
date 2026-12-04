@@ -95,6 +95,7 @@ authRouter.get("/bootstrap", async (req, res) => {
   const wireV2 = wantsWireV2(req.headers);
 
   if (!authUser) {
+    res.locals.skipEtag = true;
     if (wireV3) {
       return sendWire3(req, res, encodeWire3Bootstrap({ authenticated: false, csrfToken }));
     }
@@ -136,6 +137,7 @@ authRouter.get("/bootstrap", async (req, res) => {
 
     return res.json(payload);
   } catch {
+    res.locals.skipEtag = true;
     if (wireV3) {
       return sendWire3(req, res, encodeWire3Bootstrap({ authenticated: false, csrfToken }));
     }

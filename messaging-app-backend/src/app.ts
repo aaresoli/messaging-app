@@ -17,6 +17,7 @@ export const createApp = () => {
   const app = express();
 
   app.set("trust proxy", 1);
+  app.set("etag", false);
   app.use(
     helmet({
       contentSecurityPolicy: false,
@@ -28,6 +29,7 @@ export const createApp = () => {
       crossOriginResourcePolicy: false,
       referrerPolicy: false,
       xFrameOptions: false,
+      xXssProtection: false,
       strictTransportSecurity: env.NODE_ENV === "production" ? undefined : false,
       xContentTypeOptions: true,
     }),
@@ -35,7 +37,8 @@ export const createApp = () => {
   app.use(
     cors({
       origin: (origin, callback) => {
-        if (!origin || allowedOrigins.includes(origin))
+        if (!origin) return callback(null, false);
+        if (allowedOrigins.includes(origin))
           return callback(null, true);
         callback(new Error("Not allowed by CORS"));
       },
