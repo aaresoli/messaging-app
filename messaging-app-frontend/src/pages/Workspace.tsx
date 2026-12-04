@@ -8,8 +8,6 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { clsx } from "clsx";
 import {
   ArrowLeft,
-  Camera,
-  Check,
   Image as ImageIcon,
   LogOut,
   MessageCircle,
@@ -17,12 +15,12 @@ import {
   Search,
   SendHorizontal,
   Settings,
-  UserPlus,
   Users,
   X,
 } from "lucide-react";
 import {
   FormEvent,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -32,25 +30,41 @@ import {
   type ReactNode,
 } from "react";
 import { Avatar, GroupAvatar } from "../components/Avatar";
+import GroupDialog from "../components/GroupDialog";
+import ProfilePanel from "../components/ProfilePanel";
 import { useAuth } from "../contexts/AuthProvider";
-import { useSocket } from "../contexts/SocketProvider";
+import {
+  SocketProvider,
+  moveChatToTopOrUpdate,
+  useChatReadMap,
+  useChatTyping,
+  useSocketActions,
+  useSocketStatus,
+} from "../contexts/SocketProvider";
 import { apiFetch } from "../lib/api";
 import {
   createOptimisticMessage,
   getMessageStatusLabel,
 } from "../lib/messages";
 import { formatRelative, formatTime, fullName } from "../lib/time";
-import type { Chat, Message, MessagesPage, User } from "../types";
+import type {
+  Chat,
+  ChatsResponse,
+  Message,
+  MessagesPage,
+  SenderSummary,
+  User,
+  UsersMap,
+} from "../types";
 
 type MessagesInfiniteData = {
   pages: MessagesPage[];
   pageParams: unknown[];
 };
 
-const otherMembers = (chat: Chat, userId: string) =>
-  chat.members
-    .filter((member) => member.user.id !== userId)
-    .map((member) => member.user);
+const EMPTY_CHATS: Chat[] = [];
+const EMPTY_USERS_MAP: UsersMap = {};
+const EMPTY_USERS_LIST: User[] = [];
 
 const previewText = (message: Message | null) => {
   if (!message) return "No messages yet";
@@ -59,13 +73,40 @@ const previewText = (message: Message | null) => {
 };
 
 const sortChats = (chats: Chat[]) =>
-  [...chats].sort(
-    (a, b) => +new Date(b.lastMessageAt) - +new Date(a.lastMessageAt),
+  [...chats].sort((a, b) =>
+    b.lastMessageAt > a.lastMessageAt
+      ? 1
+      : b.lastMessageAt < a.lastMessageAt
+        ? -1
+        : 0,
   );
 
+const resolveOtherMembers = (
+  chat: Chat,
+  userId: string,
+  usersMap: UsersMap,
+): User[] => {
+  const result: User[] = [];
+  for (const id of chat.memberIds) {
+    if (id !== userId) {
+      const u = usersMap[id];
+      if (u) result.push(u);
+    }
+  }
+  return result;
+};
+
 export default function Workspace() {
+  return (
+    <SocketProvider>
+      <WorkspaceInner />
+    </SocketProvider>
+  );
+}
+
+function WorkspaceInner() {
   const { user, logout, refreshUser } = useAuth();
-  const socket = useSocket();
+  const { joinChat, leaveChat, markChatRead } = useSocketActions();
   const queryClient = useQueryClient();
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [panel, setPanel] = useState<"chats" | "users" | "profile">("chats");
@@ -76,57 +117,138 @@ export default function Workspace() {
 
   const chatsQuery = useQuery({
     queryKey: ["chats"],
-    queryFn: async () =>
-      sortChats((await apiFetch<{ chats: Chat[] }>("/api/chats")).chats),
+    queryFn: async () => {
+      const res = await apiFetch<ChatsResponse>("/api/chats");
+      queryClient.setQueryData<UsersMap>(["usersMap"], (old) => ({
+        ...(old ?? {}),
+        ...res.users,
+      }));
+      return sortChats(res.chats);
+    },
+  });
+
+  const usersMapQuery = useQuery<UsersMap>({
+    queryKey: ["usersMap"],
+    queryFn: () => EMPTY_USERS_MAP,
+    enabled: false,
   });
 
   const usersQuery = useQuery({
     queryKey: ["users"],
-    queryFn: async () =>
-      (await apiFetch<{ users: User[] }>("/api/users")).users,
+    enabled: panel === "users" || groupOpen,
+    queryFn: async () => {
+      const list = (await apiFetch<{ users: User[] }>("/api/users")).users;
+      queryClient.setQueryData<UsersMap>(["usersMap"], (old) => {
+        const next = { ...(old ?? {}) };
+        for (const u of list) next[u.id] = { ...(next[u.id] ?? {}), ...u };
+        return next;
+      });
+      return list;
+    },
   });
 
-  const chats = useMemo(() => chatsQuery.data ?? [], [chatsQuery.data]);
-  const activeChat = chats.find((chat) => chat.id === activeChatId) ?? null;
+  const chats = chatsQuery.data ?? EMPTY_CHATS;
+  const usersMap = usersMapQuery.data ?? EMPTY_USERS_MAP;
+
+  const effectiveChatId = activeChatId ?? chats[0]?.id ?? null;
+
+  const activeChat = useMemo(
+    () => chats.find((chat) => chat.id === effectiveChatId) ?? null,
+    [chats, effectiveChatId],
+  );
 
   useEffect(() => {
-    if (!activeChatId && chats[0]) setActiveChatId(chats[0].id);
-  }, [activeChatId, chats]);
+    if (!effectiveChatId) return;
+    joinChat(effectiveChatId);
+    return () => leaveChat(effectiveChatId);
+  }, [effectiveChatId, joinChat, leaveChat]);
 
+  const activeUnread = activeChat?.unreadCount ?? 0;
   useEffect(() => {
-    if (!activeChatId) return;
-    socket.joinChat(activeChatId);
-    void apiFetch<void>(`/api/chats/${activeChatId}/read`, {
-      method: "POST",
-    }).then(() => {
+    if (!effectiveChatId || activeUnread <= 0) return;
+    markChatRead(effectiveChatId);
+  }, [activeUnread, effectiveChatId, markChatRead]);
+
+  const handleSelectChat = useCallback((chatId: string) => {
+    setActiveChatId(chatId);
+    setMobileChatOpen(true);
+  }, []);
+
+  const handlePrefetchChat = useCallback(
+    (chatId: string) => {
+      void queryClient.prefetchInfiniteQuery({
+        queryKey: ["messages", chatId],
+        initialPageParam: null as string | null,
+        queryFn: async () => {
+          const page = await apiFetch<MessagesPage>(
+            `/api/chats/${chatId}/messages?limit=30`,
+          );
+          if (page.senders) {
+            queryClient.setQueryData<UsersMap>(["usersMap"], (old) => ({
+              ...(old ?? {}),
+              ...page.senders,
+            }));
+          }
+          return page;
+        },
+        staleTime: 20_000,
+      });
+    },
+    [queryClient],
+  );
+
+  const handleMessageSent = useCallback(
+    (message: Message) => {
+      if (!message.chatId) return;
+      const targetChatId = message.chatId;
       queryClient.setQueryData<Chat[]>(["chats"], (old) =>
-        old?.map((chat) =>
-          chat.id === activeChatId ? { ...chat, unreadCount: 0 } : chat,
-        ),
+        moveChatToTopOrUpdate(old, targetChatId, (chat) => ({
+          ...chat,
+          lastMessage: message,
+          lastMessageAt: message.createdAt,
+        })),
       );
-    });
-    return () => socket.leaveChat(activeChatId);
-  }, [activeChatId, queryClient, socket]);
+    },
+    [queryClient],
+  );
+
+  const normalizedSearch = search.trim().toLowerCase();
+  const filteredChats = useMemo(() => {
+    if (!normalizedSearch) return chats;
+    return chats.filter((chat) =>
+      chat.name.toLowerCase().includes(normalizedSearch),
+    );
+  }, [chats, normalizedSearch]);
+
+  const usersList = usersQuery.data ?? EMPTY_USERS_LIST;
+  const filteredUsers = useMemo(() => {
+    if (!normalizedSearch) return usersList;
+    return usersList.filter((item) =>
+      fullName(item).toLowerCase().includes(normalizedSearch),
+    );
+  }, [normalizedSearch, usersList]);
 
   if (!user) return null;
-
-  const filteredChats = chats.filter((chat) =>
-    chat.name.toLowerCase().includes(search.trim().toLowerCase()),
-  );
-  const filteredUsers = (usersQuery.data ?? []).filter((item) =>
-    fullName(item).toLowerCase().includes(search.trim().toLowerCase()),
-  );
 
   const startDirectChat = async (otherUserId: string) => {
     setPeopleError(null);
     try {
-      const result = await apiFetch<{ chat: Chat }>("/api/chats/direct", {
-        method: "POST",
-        body: { otherUserId },
-      });
-      queryClient.setQueryData<Chat[]>(["chats"], (old) =>
-        sortChats([result.chat, ...(old ?? [])]),
+      const result = await apiFetch<{ chat: Chat; users: UsersMap }>(
+        "/api/chats/direct",
+        {
+          method: "POST",
+          body: { otherUserId },
+        },
       );
+      queryClient.setQueryData<UsersMap>(["usersMap"], (old) => ({
+        ...(old ?? {}),
+        ...result.users,
+      }));
+      queryClient.setQueryData<Chat[]>(["chats"], (old) => {
+        const existing = old ?? EMPTY_CHATS;
+        const without = existing.filter((c) => c.id !== result.chat.id);
+        return [result.chat, ...without];
+      });
       setActiveChatId(result.chat.id);
       setPanel("chats");
       setMobileChatOpen(true);
@@ -232,11 +354,10 @@ export default function Workspace() {
                   key={chat.id}
                   chat={chat}
                   currentUserId={user.id}
-                  active={chat.id === activeChatId}
-                  onClick={() => {
-                    setActiveChatId(chat.id);
-                    setMobileChatOpen(true);
-                  }}
+                  usersMap={usersMap}
+                  active={chat.id === effectiveChatId}
+                  onSelect={handleSelectChat}
+                  onPrefetch={handlePrefetchChat}
                 />
               ))}
 
@@ -273,24 +394,12 @@ export default function Workspace() {
         >
           {activeChat ? (
             <ChatPane
+              key={activeChat.id}
               chat={activeChat}
               currentUser={user}
+              usersMap={usersMap}
               onBack={() => setMobileChatOpen(false)}
-              onMessageSent={(message) => {
-                queryClient.setQueryData<Chat[]>(["chats"], (old) =>
-                  sortChats(
-                    (old ?? []).map((chat) =>
-                      chat.id === message.chatId
-                        ? {
-                            ...chat,
-                            lastMessage: message,
-                            lastMessageAt: message.createdAt,
-                          }
-                        : chat,
-                    ),
-                  ),
-                );
-              }}
+              onMessageSent={handleMessageSent}
             />
           ) : (
             <div className="grid h-full place-items-center bg-paper">
@@ -305,13 +414,18 @@ export default function Workspace() {
 
       {groupOpen && (
         <GroupDialog
-          users={usersQuery.data ?? []}
+          users={usersList}
           onClose={() => setGroupOpen(false)}
-          onCreated={(chat) => {
-            queryClient.setQueryData<Chat[]>(["chats"], (old) =>
-              sortChats([chat, ...(old ?? [])]),
-            );
-            setActiveChatId(chat.id);
+          onCreated={(result) => {
+            queryClient.setQueryData<UsersMap>(["usersMap"], (old) => ({
+              ...(old ?? {}),
+              ...result.users,
+            }));
+            queryClient.setQueryData<Chat[]>(["chats"], (old) => [
+              result.chat,
+              ...(old ?? EMPTY_CHATS),
+            ]);
+            setActiveChatId(result.chat.id);
             setMobileChatOpen(true);
             setGroupOpen(false);
           }}
@@ -395,21 +509,30 @@ function MobileNav({
   );
 }
 
-function ChatRow({
+const ChatRow = memo(function ChatRow({
   chat,
   currentUserId,
+  usersMap,
   active,
-  onClick,
+  onSelect,
+  onPrefetch,
 }: {
   chat: Chat;
   currentUserId: string;
+  usersMap: UsersMap;
   active: boolean;
-  onClick: () => void;
+  onSelect: (chatId: string) => void;
+  onPrefetch: (chatId: string) => void;
 }) {
-  const others = otherMembers(chat, currentUserId);
+  const others = useMemo(
+    () => resolveOtherMembers(chat, currentUserId, usersMap),
+    [chat, currentUserId, usersMap],
+  );
   return (
     <button
-      onClick={onClick}
+      onClick={() => onSelect(chat.id)}
+      onMouseEnter={() => onPrefetch(chat.id)}
+      onFocus={() => onPrefetch(chat.id)}
       className={clsx(
         "flex w-full items-center gap-3 border-b border-line/70 px-4 py-3 text-left transition hover:bg-paper",
         active && "bg-fern-soft",
@@ -438,34 +561,151 @@ function ChatRow({
       )}
     </button>
   );
-}
+});
 
-function ChatPane({
+const MessageBubble = memo(function MessageBubble({
+  message,
+  sender,
+  mine,
+  readAt,
+}: {
+  message: Message;
+  sender: SenderSummary | undefined;
+  mine: boolean;
+  readAt: string | undefined;
+}) {
+  const statusLabel = getMessageStatusLabel(message, readAt);
+  return (
+    <>
+      {!mine && <Avatar user={sender} size="sm" />}
+      <div
+        className={clsx(
+          "max-w-[82%] rounded-lg px-3 py-2 shadow-sm md:max-w-[62%]",
+          mine
+            ? "bg-fern text-white"
+            : "border border-line bg-panel text-ink",
+        )}
+      >
+        {message.type === "IMAGE" ? (
+          <img
+            src={message.media?.url ?? message.content}
+            alt="Message attachment"
+            loading="lazy"
+            decoding="async"
+            className="max-h-80 rounded-md object-cover"
+          />
+        ) : (
+          <p className="whitespace-pre-wrap break-words text-sm leading-6">
+            {message.content}
+          </p>
+        )}
+        <span
+          className={clsx(
+            "mt-1 block text-right text-[11px]",
+            mine ? "text-white/70" : "text-muted",
+          )}
+        >
+          {formatTime(message.createdAt)} {statusLabel}
+        </span>
+      </div>
+    </>
+  );
+});
+
+function ChatHeader({
   chat,
-  currentUser,
+  currentUserId,
+  usersMap,
   onBack,
-  onMessageSent,
 }: {
   chat: Chat;
-  currentUser: User;
+  currentUserId: string;
+  usersMap: UsersMap;
   onBack: () => void;
+}) {
+  const { status } = useSocketStatus();
+  const typingIds = useChatTyping(chat.id);
+  const others = useMemo(
+    () => resolveOtherMembers(chat, currentUserId, usersMap),
+    [chat, currentUserId, usersMap],
+  );
+
+  const typingLabel = useMemo(() => {
+    if (typingIds.length === 0) return null;
+    if (typingIds.length === 1) {
+      const typer = usersMap[typingIds[0]];
+      return typer ? `${fullName(typer)} is typing` : "Typing";
+    }
+    return `${typingIds.length} people are typing`;
+  }, [typingIds, usersMap]);
+
+  const connectionLabel =
+    status === "connected"
+      ? "Live"
+      : status === "connecting"
+        ? "Connecting"
+        : status === "error"
+          ? "Connection issue"
+          : "Offline";
+  const connectionClass =
+    status === "connected"
+      ? "bg-fern"
+      : status === "connecting"
+        ? "bg-coral"
+        : "bg-muted";
+
+  return (
+    <header className="flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-panel px-4">
+      <button
+        onClick={onBack}
+        className="grid h-10 w-10 place-items-center rounded-md md:hidden"
+      >
+        <ArrowLeft size={20} />
+      </button>
+      {chat.isGroup ? (
+        <GroupAvatar users={others} />
+      ) : (
+        <Avatar user={others[0]} />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-semibold">{chat.name}</p>
+        <p className="truncate text-sm text-muted">
+          {typingLabel ??
+            (chat.isGroup
+              ? `${chat.memberIds.length} members`
+              : others[0]?.isOnline
+                ? "Online"
+                : `Last seen ${formatRelative(others[0]?.lastSeen)}`)}
+        </p>
+      </div>
+      <div className="hidden items-center gap-2 rounded-full border border-line bg-paper px-3 py-1 text-xs text-muted sm:flex">
+        <span className={clsx("h-2 w-2 rounded-full", connectionClass)} />
+        {connectionLabel}
+      </div>
+    </header>
+  );
+}
+
+type PendingPayload =
+  | { kind: "TEXT"; clientMessageId: string; content: string }
+  | { kind: "IMAGE"; clientMessageId: string; formData: FormData };
+
+function MessageComposer({
+  chatId,
+  currentUser,
+  onMessageSent,
+}: {
+  chatId: string;
+  currentUser: User;
   onMessageSent: (message: Message) => void;
 }) {
   const queryClient = useQueryClient();
-  const socket = useSocket();
+  const { startTyping, stopTyping, sendTextMessage } = useSocketActions();
   const [draft, setDraft] = useState("");
   const [image, setImage] = useState<File | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [failedSend, setFailedSend] = useState<{
-    clientMessageId: string;
-    formData: FormData;
-  } | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [failedSend, setFailedSend] = useState<PendingPayload | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const olderScrollSnapshotRef = useRef<{ height: number; top: number } | null>(
-    null,
-  );
-  const currentChatRef = useRef<string | null>(null);
   const objectUrlsRef = useRef<Map<string, string>>(new Map());
 
   const revokeObjectUrl = useCallback(
@@ -496,78 +736,43 @@ function ChatPane({
       URL.revokeObjectURL(objectUrl),
     );
     objectUrlsRef.current.clear();
-  }, [chat.id]);
-
-  const messagesQuery = useInfiniteQuery({
-    queryKey: ["messages", chat.id],
-    initialPageParam: null as string | null,
-    queryFn: async ({ pageParam }) => {
-      const cursor = pageParam ? `&cursor=${pageParam}` : "";
-      return apiFetch<MessagesPage>(
-        `/api/chats/${chat.id}/messages?limit=30${cursor}`,
-      );
-    },
-    getNextPageParam: (lastPage) => lastPage.nextCursor,
-  });
-
-  const messages = useMemo(
-    () => messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],
-    [messagesQuery.data],
-  );
-
-  const virtualizer = useVirtualizer({
-    count: messages.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => 78,
-    overscan: 12,
-  });
-
-  useLayoutEffect(() => {
-    const scroll = scrollRef.current;
-    if (!scroll || messages.length === 0) return;
-
-    if (olderScrollSnapshotRef.current) {
-      const snapshot = olderScrollSnapshotRef.current;
-      olderScrollSnapshotRef.current = null;
-      scroll.scrollTop = scroll.scrollHeight - snapshot.height + snapshot.top;
-      return;
-    }
-
-    if (currentChatRef.current !== chat.id) {
-      currentChatRef.current = chat.id;
-      requestAnimationFrame(() => {
-        scroll.scrollTop = scroll.scrollHeight;
-      });
-      return;
-    }
-
-    const distanceFromBottom =
-      scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
-    if (distanceFromBottom > 240) return;
-    requestAnimationFrame(() => {
-      scroll.scrollTop = scroll.scrollHeight;
-    });
-  }, [chat.id, messages.length]);
+  }, [chatId]);
 
   const sendMutation = useMutation({
-    mutationFn: async (formData: FormData) =>
-      (
-        await apiFetch<{ message: Message }>(`/api/chats/${chat.id}/messages`, {
+    mutationFn: async (payload: PendingPayload): Promise<Message> => {
+      if (payload.kind === "TEXT") {
+        const ack = await sendTextMessage({
+          chatId,
+          content: payload.content,
+          clientMessageId: payload.clientMessageId,
+        });
+        return {
+          id: ack.id,
+          chatId,
+          senderId: currentUser.id,
+          content: payload.content,
+          type: "TEXT",
+          status: ack.status,
+          clientMessageId: payload.clientMessageId,
+          createdAt: ack.createdAt,
+        };
+      }
+      return (
+        await apiFetch<{ message: Message }>(`/api/chats/${chatId}/messages`, {
           method: "POST",
-          body: formData,
+          body: payload.formData,
         })
-      ).message,
-    onSuccess: (message, formData) => {
-      const clientMessageId = String(
-        formData.get("clientMessageId") ?? message.clientMessageId ?? "",
-      );
+      ).message;
+    },
+    onSuccess: (message, payload) => {
+      const clientMessageId = payload.clientMessageId;
       setSendError(null);
       setFailedSend((current) =>
         current?.clientMessageId === clientMessageId ? null : current,
       );
       revokeObjectUrl(clientMessageId);
       queryClient.setQueryData<MessagesInfiniteData>(
-        ["messages", chat.id],
+        ["messages", chatId],
         (old) => {
           if (!old) return old;
           const pages = [...old.pages];
@@ -575,53 +780,52 @@ function ChatPane({
             messages: [],
             nextCursor: null,
           };
-          pages[pages.length - 1] = {
-            ...lastPage,
-            messages: [
-              ...lastPage.messages.filter(
-                (item) =>
-                  item.id !== message.id &&
-                  item.clientMessageId !== message.clientMessageId,
-              ),
-              message,
-            ],
-          };
+          const msgs = lastPage.messages;
+          const idx = msgs.findIndex(
+            (item) =>
+              item.id === message.id ||
+              (clientMessageId && item.clientMessageId === clientMessageId),
+          );
+          const nextMsgs =
+            idx === -1
+              ? [...msgs, message]
+              : msgs.map((item, i) => (i === idx ? message : item));
+          pages[pages.length - 1] = { ...lastPage, messages: nextMsgs };
           return { ...old, pages };
         },
       );
-      onMessageSent(message);
+      onMessageSent({ ...message, chatId });
     },
-    onError: (error, formData) => {
-      const clientMessageId = String(formData.get("clientMessageId") ?? "");
+    onError: (error, payload) => {
+      const clientMessageId = payload.clientMessageId;
       setSendError(error instanceof Error ? error.message : "Message failed");
-      if (clientMessageId) {
-        setFailedSend({ clientMessageId, formData });
-        queryClient.setQueryData<MessagesInfiniteData>(
-          ["messages", chat.id],
-          (old) => {
-            if (!old) return old;
-            return {
-              ...old,
-              pages: old.pages.map((page) => ({
-                ...page,
-                messages: page.messages.map((message) =>
-                  message.clientMessageId === clientMessageId
-                    ? { ...message, status: "FAILED" }
-                    : message,
-                ),
-              })),
-            };
-          },
-        );
-      }
+      setFailedSend(payload);
+      queryClient.setQueryData<MessagesInfiniteData>(
+        ["messages", chatId],
+        (old) => {
+          if (!old) return old;
+          return {
+            ...old,
+            pages: old.pages.map((page) => ({
+              ...page,
+              messages: page.messages.map((message) =>
+                message.clientMessageId === clientMessageId
+                  ? { ...message, status: "FAILED" }
+                  : message,
+              ),
+            })),
+          };
+        },
+      );
     },
   });
 
   const retryFailedSend = () => {
     if (!failedSend || sendMutation.isPending) return;
     setSendError(null);
+    const failedId = failedSend.clientMessageId;
     queryClient.setQueryData<MessagesInfiniteData>(
-      ["messages", chat.id],
+      ["messages", chatId],
       (old) => {
         if (!old) return old;
         return {
@@ -629,7 +833,7 @@ function ChatPane({
           pages: old.pages.map((page) => ({
             ...page,
             messages: page.messages.map((message) =>
-              message.clientMessageId === failedSend.clientMessageId
+              message.clientMessageId === failedId
                 ? { ...message, status: "SENDING" }
                 : message,
             ),
@@ -637,27 +841,28 @@ function ChatPane({
         };
       },
     );
-    sendMutation.mutate(failedSend.formData);
+    sendMutation.mutate(failedSend);
   };
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if ((!draft.trim() && !image) || sendMutation.isPending) return;
+    const trimmed = draft.trim();
+    if ((!trimmed && !image) || sendMutation.isPending) return;
 
     const clientMessageId = crypto.randomUUID();
     const imageUrl = image ? URL.createObjectURL(image) : null;
     if (imageUrl) objectUrlsRef.current.set(clientMessageId, imageUrl);
     const optimistic = createOptimisticMessage({
-      chatId: chat.id,
+      chatId,
       currentUser,
       clientMessageId,
-      draft,
+      draft: trimmed,
       image,
       imageUrl,
     });
 
     queryClient.setQueryData<MessagesInfiniteData>(
-      ["messages", chat.id],
+      ["messages", chatId],
       (old) => {
         if (!old)
           return {
@@ -677,47 +882,219 @@ function ChatPane({
       },
     );
 
-    const formData = new FormData();
-    formData.append("clientMessageId", clientMessageId);
-    formData.append("type", image ? "IMAGE" : "TEXT");
-    if (image) formData.append("image", image);
-    else formData.append("content", draft.trim());
+    let payload: PendingPayload;
+    if (image) {
+      const formData = new FormData();
+      formData.append("clientMessageId", clientMessageId);
+      formData.append("type", "IMAGE");
+      formData.append("image", image);
+      payload = { kind: "IMAGE", clientMessageId, formData };
+    } else {
+      payload = { kind: "TEXT", clientMessageId, content: trimmed };
+    }
 
     setDraft("");
     setImage(null);
     if (fileRef.current) fileRef.current.value = "";
-    sendMutation.mutate(formData);
-    socket.stopTyping(chat.id);
+    sendMutation.mutate(payload);
+    stopTyping(chatId);
   };
 
-  const others = otherMembers(chat, currentUser.id);
-  const typingUsers = (socket.typingByChat[chat.id] ?? [])
-    .map(
-      (userId) =>
-        chat.members.find((member) => member.user.id === userId)?.user,
-    )
-    .filter(Boolean) as User[];
-  const typingLabel =
-    typingUsers.length === 1
-      ? `${fullName(typingUsers[0])} is typing`
-      : typingUsers.length > 1
-        ? `${typingUsers.length} people are typing`
-        : null;
-  const readMap = socket.lastReadByChat[chat.id] ?? {};
-  const connectionLabel =
-    socket.status === "connected"
-      ? "Live"
-      : socket.status === "connecting"
-        ? "Connecting"
-        : socket.status === "error"
-          ? "Connection issue"
-          : "Offline";
-  const connectionClass =
-    socket.status === "connected"
-      ? "bg-fern"
-      : socket.status === "connecting"
-        ? "bg-coral"
-        : "bg-muted";
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="border-t border-line bg-panel p-3"
+    >
+      {sendError && (
+        <div className="mb-2 flex items-center justify-between gap-3 rounded-md border border-coral/30 bg-coral/10 px-3 py-2 text-sm text-coral">
+          <span>{sendError}</span>
+          {failedSend && (
+            <button
+              type="button"
+              onClick={retryFailedSend}
+              disabled={sendMutation.isPending}
+              className="shrink-0 rounded-md bg-panel px-3 py-1 font-semibold text-ink disabled:opacity-60"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+      {image && (
+        <div className="mb-2 flex items-center justify-between rounded-md bg-paper px-3 py-2 text-sm">
+          <span className="truncate">{image.name}</span>
+          <button
+            type="button"
+            onClick={() => setImage(null)}
+            className="text-muted"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => fileRef.current?.click()}
+          className="grid h-11 w-11 place-items-center rounded-md border border-line bg-paper text-muted transition hover:text-fern"
+        >
+          <ImageIcon size={20} />
+        </button>
+        <input
+          ref={fileRef}
+          hidden
+          type="file"
+          accept="image/*"
+          onChange={(event) => setImage(event.target.files?.[0] ?? null)}
+        />
+        <input
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            startTyping(chatId);
+          }}
+          onBlur={() => stopTyping(chatId)}
+          disabled={!!image}
+          className="h-11 min-w-0 flex-1 rounded-md border border-line bg-paper px-4 outline-none transition focus:border-fern"
+          placeholder={image ? "Ready to send image" : "Type a message"}
+        />
+        <button
+          type="submit"
+          disabled={sendMutation.isPending || (!draft.trim() && !image)}
+          className="grid h-11 w-11 place-items-center rounded-md bg-ink text-panel transition hover:bg-skyline disabled:opacity-50"
+        >
+          <SendHorizontal size={20} />
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function ChatPane({
+  chat,
+  currentUser,
+  usersMap,
+  onBack,
+  onMessageSent,
+}: {
+  chat: Chat;
+  currentUser: User;
+  usersMap: UsersMap;
+  onBack: () => void;
+  onMessageSent: (message: Message) => void;
+}) {
+  const queryClient = useQueryClient();
+  const { markChatRead } = useSocketActions();
+  const readMap = useChatReadMap(chat.id);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const olderScrollSnapshotRef = useRef<{ height: number; top: number } | null>(
+    null,
+  );
+  const currentChatRef = useRef<string | null>(null);
+
+  const messagesQuery = useInfiniteQuery({
+    queryKey: ["messages", chat.id],
+    initialPageParam: null as string | null,
+    queryFn: async ({ pageParam }) => {
+      const cursor = pageParam
+        ? `&cursor=${encodeURIComponent(pageParam)}`
+        : "";
+      const page = await apiFetch<MessagesPage>(
+        `/api/chats/${chat.id}/messages?limit=30${cursor}`,
+      );
+      if (page.senders) {
+        queryClient.setQueryData<UsersMap>(["usersMap"], (old) => ({
+          ...(old ?? {}),
+          ...page.senders,
+        }));
+      }
+      return page;
+    },
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
+  });
+
+  const messages = useMemo(
+    () => messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],
+    [messagesQuery.data],
+  );
+
+  const lastMessage = messages[messages.length - 1];
+  const hasInitializedMessagesRef = useRef(messages.length > 0);
+  const lastMarkedMsgRef = useRef<string | null>(lastMessage?.id ?? null);
+
+  useEffect(() => {
+    if (!lastMessage) return;
+    if (!hasInitializedMessagesRef.current) {
+      hasInitializedMessagesRef.current = true;
+      lastMarkedMsgRef.current = lastMessage.id;
+      return;
+    }
+    if (
+      lastMessage.senderId !== currentUser.id &&
+      lastMarkedMsgRef.current !== lastMessage.id
+    ) {
+      lastMarkedMsgRef.current = lastMessage.id;
+      markChatRead(chat.id);
+    }
+  }, [chat.id, currentUser.id, lastMessage, markChatRead]);
+
+  const latestOtherRead = useMemo(() => {
+    let bestIso: string | undefined;
+    let bestMs = 0;
+    for (const [uid, iso] of Object.entries(readMap)) {
+      if (uid === currentUser.id) continue;
+      const ms = Date.parse(iso);
+      if (!Number.isNaN(ms) && ms > bestMs) {
+        bestMs = ms;
+        bestIso = iso;
+      }
+    }
+    return { iso: bestIso, ms: bestMs };
+  }, [currentUser.id, readMap]);
+
+  const getScrollElement = useCallback(() => scrollRef.current, []);
+  const estimateSize = useCallback(() => 78, []);
+  const getItemKey = useCallback(
+    (index: number) =>
+      messages[index]?.clientMessageId || messages[index]?.id || index,
+    [messages],
+  );
+
+  const initialOffsetRef = useRef(messages.length * 78);
+
+  const virtualizer = useVirtualizer({
+    count: messages.length,
+    getScrollElement,
+    estimateSize,
+    getItemKey,
+    initialOffset: initialOffsetRef.current,
+    overscan: 4,
+  });
+
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || messages.length === 0) return;
+
+    if (olderScrollSnapshotRef.current) {
+      const snapshot = olderScrollSnapshotRef.current;
+      olderScrollSnapshotRef.current = null;
+      scroll.scrollTop = scroll.scrollHeight - snapshot.height + snapshot.top;
+      return;
+    }
+
+    if (currentChatRef.current !== chat.id) {
+      currentChatRef.current = chat.id;
+      scroll.scrollTop = scroll.scrollHeight;
+      return;
+    }
+
+    const distanceFromBottom =
+      scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+    if (distanceFromBottom <= 240) {
+      scroll.scrollTop = scroll.scrollHeight;
+    }
+  }, [chat.id, messages.length]);
+
   const rows = virtualizer.getVirtualItems();
   const loadOlderMessages = async () => {
     const scroll = scrollRef.current;
@@ -732,34 +1109,12 @@ function ChatPane({
 
   return (
     <div className="flex h-full flex-col bg-paper">
-      <header className="flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-panel px-4">
-        <button
-          onClick={onBack}
-          className="grid h-10 w-10 place-items-center rounded-md md:hidden"
-        >
-          <ArrowLeft size={20} />
-        </button>
-        {chat.isGroup ? (
-          <GroupAvatar users={others} />
-        ) : (
-          <Avatar user={others[0]} />
-        )}
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-semibold">{chat.name}</p>
-          <p className="truncate text-sm text-muted">
-            {typingLabel ??
-              (chat.isGroup
-                ? `${chat.members.length} members`
-                : others[0]?.isOnline
-                  ? "Online"
-                  : `Last seen ${formatRelative(others[0]?.lastSeen)}`)}
-          </p>
-        </div>
-        <div className="hidden items-center gap-2 rounded-full border border-line bg-paper px-3 py-1 text-xs text-muted sm:flex">
-          <span className={clsx("h-2 w-2 rounded-full", connectionClass)} />
-          {connectionLabel}
-        </div>
-      </header>
+      <ChatHeader
+        chat={chat}
+        currentUserId={currentUser.id}
+        usersMap={usersMap}
+        onBack={onBack}
+      />
 
       <div
         ref={scrollRef}
@@ -779,18 +1134,18 @@ function ChatPane({
           {rows.map((row) => {
             const message = messages[row.index];
             const mine = message.senderId === currentUser.id;
-            const readAt = mine
-              ? Object.entries(readMap).find(
-                  ([userId, value]) =>
-                    userId !== currentUser.id &&
-                    new Date(value).getTime() >=
-                      new Date(message.createdAt).getTime(),
-                )?.[1]
-              : undefined;
-            const statusLabel = getMessageStatusLabel(message, readAt);
+            const sender =
+              message.sender ?? usersMap[message.senderId] ?? undefined;
+            const readAt =
+              mine &&
+              latestOtherRead.iso &&
+              latestOtherRead.ms >= Date.parse(message.createdAt)
+                ? latestOtherRead.iso
+                : undefined;
+
             return (
               <div
-                key={message.id}
+                key={row.key}
                 data-index={row.index}
                 ref={virtualizer.measureElement}
                 className={clsx(
@@ -799,274 +1154,23 @@ function ChatPane({
                 )}
                 style={{ transform: `translateY(${row.start}px)` }}
               >
-                {!mine && <Avatar user={message.sender} size="sm" />}
-                <div
-                  className={clsx(
-                    "max-w-[82%] rounded-lg px-3 py-2 shadow-sm md:max-w-[62%]",
-                    mine
-                      ? "bg-fern text-white"
-                      : "border border-line bg-panel text-ink",
-                  )}
-                >
-                  {message.type === "IMAGE" ? (
-                    <img
-                      src={message.media?.url ?? message.content}
-                      alt="Message attachment"
-                      className="max-h-80 rounded-md object-cover"
-                    />
-                  ) : (
-                    <p className="whitespace-pre-wrap break-words text-sm leading-6">
-                      {message.content}
-                    </p>
-                  )}
-                  <span
-                    className={clsx(
-                      "mt-1 block text-right text-[11px]",
-                      mine ? "text-white/70" : "text-muted",
-                    )}
-                  >
-                    {formatTime(message.createdAt)} {statusLabel}
-                  </span>
-                </div>
+                <MessageBubble
+                  message={message}
+                  sender={sender}
+                  mine={mine}
+                  readAt={readAt}
+                />
               </div>
             );
           })}
         </div>
       </div>
 
-      <form
-        onSubmit={handleSubmit}
-        className="border-t border-line bg-panel p-3"
-      >
-        {sendError && (
-          <div className="mb-2 flex items-center justify-between gap-3 rounded-md border border-coral/30 bg-coral/10 px-3 py-2 text-sm text-coral">
-            <span>{sendError}</span>
-            {failedSend && (
-              <button
-                type="button"
-                onClick={retryFailedSend}
-                disabled={sendMutation.isPending}
-                className="shrink-0 rounded-md bg-panel px-3 py-1 font-semibold text-ink disabled:opacity-60"
-              >
-                Retry
-              </button>
-            )}
-          </div>
-        )}
-        {image && (
-          <div className="mb-2 flex items-center justify-between rounded-md bg-paper px-3 py-2 text-sm">
-            <span className="truncate">{image.name}</span>
-            <button
-              type="button"
-              onClick={() => setImage(null)}
-              className="text-muted"
-            >
-              <X size={16} />
-            </button>
-          </div>
-        )}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            className="grid h-11 w-11 place-items-center rounded-md border border-line bg-paper text-muted transition hover:text-fern"
-          >
-            <ImageIcon size={20} />
-          </button>
-          <input
-            ref={fileRef}
-            hidden
-            type="file"
-            accept="image/*"
-            onChange={(event) => setImage(event.target.files?.[0] ?? null)}
-          />
-          <input
-            value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              socket.startTyping(chat.id);
-            }}
-            onBlur={() => socket.stopTyping(chat.id)}
-            disabled={!!image}
-            className="h-11 min-w-0 flex-1 rounded-md border border-line bg-paper px-4 outline-none transition focus:border-fern"
-            placeholder={image ? "Ready to send image" : "Type a message"}
-          />
-          <button
-            type="submit"
-            disabled={sendMutation.isPending || (!draft.trim() && !image)}
-            className="grid h-11 w-11 place-items-center rounded-md bg-ink text-panel transition hover:bg-skyline disabled:opacity-50"
-          >
-            <SendHorizontal size={20} />
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
-
-function GroupDialog({
-  users,
-  onClose,
-  onCreated,
-}: {
-  users: User[];
-  onClose: () => void;
-  onCreated: (chat: Chat) => void;
-}) {
-  const [name, setName] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    setError(null);
-    try {
-      const result = await apiFetch<{ chat: Chat }>("/api/chats/group", {
-        method: "POST",
-        body: { name, memberIds: selected },
-      });
-      onCreated(result.chat);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to create group");
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-40 grid place-items-center bg-ink/40 p-4">
-      <form
-        onSubmit={submit}
-        className="w-full max-w-md rounded-lg border border-line bg-panel p-5 shadow-2xl"
-      >
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="font-serif text-3xl">New group</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="grid h-9 w-9 place-items-center rounded-md"
-          >
-            <X size={18} />
-          </button>
-        </div>
-        <input
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          required
-          maxLength={40}
-          className="mb-3 h-11 w-full rounded-md border border-line bg-paper px-3 outline-none focus:border-fern"
-          placeholder="Group name"
-        />
-        <div className="scrollbar-soft max-h-72 overflow-y-auto border-y border-line">
-          {users.map((user) => (
-            <label
-              key={user.id}
-              className="flex items-center gap-3 border-b border-line/60 py-3"
-            >
-              <input
-                type="checkbox"
-                checked={selected.includes(user.id)}
-                onChange={(event) =>
-                  setSelected((current) =>
-                    event.target.checked
-                      ? [...current, user.id]
-                      : current.filter((item) => item !== user.id),
-                  )
-                }
-              />
-              <Avatar user={user} size="sm" />
-              <span>{fullName(user)}</span>
-            </label>
-          ))}
-        </div>
-        {error && <p className="mt-3 text-sm text-coral">{error}</p>}
-        <button
-          disabled={!name.trim() || selected.length === 0}
-          className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-md bg-fern font-semibold text-white disabled:opacity-50"
-        >
-          <UserPlus size={18} /> Create group
-        </button>
-      </form>
-    </div>
-  );
-}
-
-function ProfilePanel({
-  user,
-  refreshUser,
-}: {
-  user: User;
-  refreshUser: () => Promise<void>;
-}) {
-  const [about, setAbout] = useState(user.about ?? "");
-  const [saving, setSaving] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  const saveAbout = async () => {
-    setSaving(true);
-    try {
-      await apiFetch<{ user: User }>("/api/users/me/about", {
-        method: "PATCH",
-        body: { about },
-      });
-      await refreshUser();
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const uploadAvatar = async (file: File | undefined) => {
-    if (!file) return;
-    const formData = new FormData();
-    formData.append("avatar", file);
-    await apiFetch<{ user: User }>("/api/users/me/avatar", {
-      method: "POST",
-      body: formData,
-    });
-    await refreshUser();
-  };
-
-  return (
-    <div className="p-5">
-      <div className="mb-6 flex flex-col items-center">
-        <Avatar user={user} size="lg" />
-        <button
-          onClick={() => fileRef.current?.click()}
-          className="mt-3 inline-flex items-center gap-2 rounded-md border border-line px-3 py-2 text-sm font-semibold"
-        >
-          <Camera size={16} /> Change photo
-        </button>
-        <input
-          ref={fileRef}
-          hidden
-          type="file"
-          accept="image/*"
-          onChange={(event) => void uploadAvatar(event.target.files?.[0])}
-        />
-      </div>
-      <div className="space-y-2 border-t border-line pt-4">
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted">
-          Name
-        </p>
-        <p className="text-lg font-semibold">{fullName(user)}</p>
-      </div>
-      <div className="mt-5 space-y-2 border-t border-line pt-4">
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted">
-          About
-        </p>
-        <textarea
-          value={about}
-          onChange={(event) => setAbout(event.target.value)}
-          maxLength={160}
-          rows={4}
-          className="w-full resize-none rounded-md border border-line bg-paper p-3 outline-none focus:border-fern"
-        />
-        <button
-          disabled={saving}
-          onClick={() => void saveAbout()}
-          className="inline-flex h-10 items-center gap-2 rounded-md bg-ink px-4 text-sm font-semibold text-panel disabled:opacity-50"
-        >
-          <Check size={16} /> Save
-        </button>
-      </div>
+      <MessageComposer
+        chatId={chat.id}
+        currentUser={currentUser}
+        onMessageSent={onMessageSent}
+      />
     </div>
   );
 }

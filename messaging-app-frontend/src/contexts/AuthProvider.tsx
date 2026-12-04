@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   useCallback,
@@ -5,9 +6,9 @@ import {
   useEffect,
   useMemo,
   useState,
-  type ReactNode
+  type ReactNode,
 } from "react";
-import { apiFetch, getCsrfToken } from "../lib/api";
+import { apiFetch, consumeBootstrap } from "../lib/api";
 import type { User } from "../types";
 
 type AuthContextValue = {
@@ -27,6 +28,7 @@ type AuthContextValue = {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -39,9 +41,21 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     let cancelled = false;
     (async () => {
       try {
-        await getCsrfToken();
-        const result = await apiFetch<{ user: User }>("/api/auth/me");
-        if (!cancelled) setUser(result.user);
+        const boot = await consumeBootstrap();
+        if (cancelled) return;
+        if (boot.authenticated) {
+          queryClient.setQueryData(["usersMap"], boot.users);
+          queryClient.setQueryData(["chats"], boot.chats);
+          if (boot.activeChatId && boot.activeMessages) {
+            queryClient.setQueryData(["messages", boot.activeChatId], {
+              pages: [boot.activeMessages],
+              pageParams: [null],
+            });
+          }
+          setUser(boot.user);
+        } else {
+          setUser(null);
+        }
       } catch {
         if (!cancelled) setUser(null);
       } finally {
@@ -51,35 +65,41 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [queryClient]);
 
   const login = useCallback(async (input: { email: string; password: string }) => {
     const result = await apiFetch<{ user: User }>("/api/auth/login", {
       method: "POST",
-      body: input
+      body: input,
     });
     setUser(result.user);
   }, []);
 
   const register = useCallback(
-    async (input: { firstName: string; lastName: string; email: string; password: string }) => {
+    async (input: {
+      firstName: string;
+      lastName: string;
+      email: string;
+      password: string;
+    }) => {
       const result = await apiFetch<{ user: User }>("/api/auth/register", {
         method: "POST",
-        body: input
+        body: input,
       });
       setUser(result.user);
     },
-    []
+    [],
   );
 
   const logout = useCallback(async () => {
     await apiFetch<void>("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    queryClient.clear();
     setUser(null);
-  }, []);
+  }, [queryClient]);
 
   const value = useMemo(
     () => ({ user, loading, login, register, logout, refreshUser }),
-    [loading, login, logout, refreshUser, register, user]
+    [loading, login, logout, refreshUser, register, user],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

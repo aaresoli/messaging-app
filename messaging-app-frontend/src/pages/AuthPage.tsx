@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "../lib/router";
 import { Mail, MessageSquareText, ShieldCheck, UserRound, KeyRound } from "lucide-react";
 import { useAuth } from "../contexts/AuthProvider";
 

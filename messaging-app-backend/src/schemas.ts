@@ -37,7 +37,10 @@ export const messageSchema = z.object({
 });
 
 export const messagesQuerySchema = z.object({
-  cursor: z.string().uuid().optional(),
+  cursor: z
+    .string()
+    .regex(/^(\d+_[0-9a-f-]{36}|[0-9a-f-]{36})$/i, "Invalid cursor")
+    .optional(),
   limit: z.coerce.number().int().min(1).max(50).default(30),
 });
 

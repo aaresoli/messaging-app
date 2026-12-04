@@ -1,9 +1,17 @@
 import { Router } from "express";
-import { setCsrfCookie } from "../auth/csrf.js";
-import { clearAuthCookies, REFRESH_COOKIE, setAuthCookies, verifyRefreshToken } from "../auth/tokens.js";
+import { CSRF_COOKIE, isValidCsrfToken, setCsrfCookie } from "../auth/csrf.js";
+import {
+  ACCESS_COOKIE,
+  REFRESH_COOKIE,
+  clearAuthCookies,
+  setAuthCookies,
+  verifyAccessToken,
+  verifyRefreshToken,
+} from "../auth/tokens.js";
 import { requireAuth } from "../middleware/auth.js";
 import { loginSchema, registerSchema } from "../schemas.js";
 import { getUserById, loginUser, registerUser } from "../services/auth.service.js";
+import { getBootstrapChatsAndMessages } from "../services/chat.service.js";
 
 export const authRouter = Router();
 
@@ -44,4 +52,66 @@ authRouter.post("/logout", (_req, res) => {
 authRouter.get("/me", requireAuth, async (req, res) => {
   const user = await getUserById(req.user!.id);
   res.json({ user });
+});
+
+/**
+ * Single-roundtrip bootstrap endpoint: validates session (refreshing transparently if needed),
+ * ensures a CSRF token, and preloads user + chats + initial active chat messages.
+ */
+authRouter.get("/bootstrap", async (req, res) => {
+  const existingCsrf = req.cookies?.[CSRF_COOKIE];
+  const csrfToken = isValidCsrfToken(existingCsrf)
+    ? existingCsrf!
+    : setCsrfCookie(res);
+
+  let authUser: { id: string; email: string } | null = null;
+  let refreshed = false;
+
+  const accessToken = req.cookies?.[ACCESS_COOKIE];
+  if (accessToken) {
+    try {
+      authUser = verifyAccessToken(accessToken);
+    } catch {
+      authUser = null;
+    }
+  }
+
+  if (!authUser) {
+    const refreshToken = req.cookies?.[REFRESH_COOKIE];
+    if (refreshToken) {
+      try {
+        authUser = verifyRefreshToken(refreshToken);
+        refreshed = true;
+      } catch {
+        authUser = null;
+      }
+    }
+  }
+
+  if (!authUser) {
+    return res.json({ authenticated: false, csrfToken });
+  }
+
+  try {
+    const [user, bootData] = await Promise.all([
+      getUserById(authUser.id),
+      getBootstrapChatsAndMessages(authUser.id),
+    ]);
+
+    if (refreshed) {
+      setAuthCookies(res, user);
+    }
+
+    return res.json({
+      authenticated: true,
+      csrfToken,
+      user,
+      chats: bootData.chats,
+      users: bootData.users,
+      activeChatId: bootData.activeChatId,
+      activeMessages: bootData.activeMessages,
+    });
+  } catch {
+    return res.json({ authenticated: false, csrfToken });
+  }
 });
