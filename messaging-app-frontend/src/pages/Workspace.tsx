@@ -5,21 +5,10 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { clsx } from "clsx";
-import {
-  ArrowLeft,
-  Image as ImageIcon,
-  LogOut,
-  MessageCircle,
-  Plus,
-  Search,
-  SendHorizontal,
-  Settings,
-  Users,
-  X,
-} from "lucide-react";
 import {
   FormEvent,
+  Suspense,
+  lazy,
   memo,
   useCallback,
   useEffect,
@@ -29,9 +18,23 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Avatar, GroupAvatar } from "../components/Avatar";
-import GroupDialog from "../components/GroupDialog";
-import ProfilePanel from "../components/ProfilePanel";
+import {
+  Avatar,
+  GroupAvatar,
+  optimizeMediaUrl,
+} from "../components/Avatar";
+import {
+  ArrowLeft,
+  ImageIcon,
+  LogOut,
+  MessageCircle,
+  Plus,
+  Search,
+  SendHorizontal,
+  Settings,
+  Users,
+  X,
+} from "../components/Icons";
 import { useAuth } from "../contexts/AuthProvider";
 import {
   SocketProvider,
@@ -56,6 +59,9 @@ import type {
   User,
   UsersMap,
 } from "../types";
+
+const GroupDialog = lazy(() => import("../components/GroupDialog"));
+const ProfilePanel = lazy(() => import("../components/ProfilePanel"));
 
 type MessagesInfiniteData = {
   pages: MessagesPage[];
@@ -174,29 +180,6 @@ function WorkspaceInner() {
     setMobileChatOpen(true);
   }, []);
 
-  const handlePrefetchChat = useCallback(
-    (chatId: string) => {
-      void queryClient.prefetchInfiniteQuery({
-        queryKey: ["messages", chatId],
-        initialPageParam: null as string | null,
-        queryFn: async () => {
-          const page = await apiFetch<MessagesPage>(
-            `/api/chats/${chatId}/messages?limit=30`,
-          );
-          if (page.senders) {
-            queryClient.setQueryData<UsersMap>(["usersMap"], (old) => ({
-              ...(old ?? {}),
-              ...page.senders,
-            }));
-          }
-          return page;
-        },
-        staleTime: 20_000,
-      });
-    },
-    [queryClient],
-  );
-
   const handleMessageSent = useCallback(
     (message: Message) => {
       if (!message.chatId) return;
@@ -291,10 +274,7 @@ function WorkspaceInner() {
         </nav>
 
         <aside
-          className={clsx(
-            "h-full w-full shrink-0 border-r border-line bg-panel md:w-[22rem]",
-            mobileChatOpen && "hidden md:block",
-          )}
+          className={`h-full w-full shrink-0 border-r border-line bg-panel md:w-[22rem]${mobileChatOpen ? " hidden md:block" : ""}`}
         >
           <div className="flex h-[68px] items-center justify-between border-b border-line px-4">
             <div>
@@ -357,7 +337,6 @@ function WorkspaceInner() {
                   usersMap={usersMap}
                   active={chat.id === effectiveChatId}
                   onSelect={handleSelectChat}
-                  onPrefetch={handlePrefetchChat}
                 />
               ))}
 
@@ -381,16 +360,15 @@ function WorkspaceInner() {
               ))}
 
             {panel === "profile" && (
-              <ProfilePanel user={user} refreshUser={refreshUser} />
+              <Suspense fallback={null}>
+                <ProfilePanel user={user} refreshUser={refreshUser} />
+              </Suspense>
             )}
           </div>
         </aside>
 
         <section
-          className={clsx(
-            "h-full min-w-0 flex-1",
-            !mobileChatOpen && "hidden md:block",
-          )}
+          className={`h-full min-w-0 flex-1${!mobileChatOpen ? " hidden md:block" : ""}`}
         >
           {activeChat ? (
             <ChatPane
@@ -413,23 +391,25 @@ function WorkspaceInner() {
       </div>
 
       {groupOpen && (
-        <GroupDialog
-          users={usersList}
-          onClose={() => setGroupOpen(false)}
-          onCreated={(result) => {
-            queryClient.setQueryData<UsersMap>(["usersMap"], (old) => ({
-              ...(old ?? {}),
-              ...result.users,
-            }));
-            queryClient.setQueryData<Chat[]>(["chats"], (old) => [
-              result.chat,
-              ...(old ?? EMPTY_CHATS),
-            ]);
-            setActiveChatId(result.chat.id);
-            setMobileChatOpen(true);
-            setGroupOpen(false);
-          }}
-        />
+        <Suspense fallback={null}>
+          <GroupDialog
+            users={usersList}
+            onClose={() => setGroupOpen(false)}
+            onCreated={(result) => {
+              queryClient.setQueryData<UsersMap>(["usersMap"], (old) => ({
+                ...(old ?? {}),
+                ...result.users,
+              }));
+              queryClient.setQueryData<Chat[]>(["chats"], (old) => [
+                result.chat,
+                ...(old ?? EMPTY_CHATS),
+              ]);
+              setActiveChatId(result.chat.id);
+              setMobileChatOpen(true);
+              setGroupOpen(false);
+            }}
+          />
+        </Suspense>
       )}
 
       <nav className="fixed bottom-0 left-0 right-0 grid h-16 grid-cols-4 border-t border-line bg-panel md:hidden">
@@ -475,12 +455,11 @@ function RailButton({
   return (
     <button
       onClick={onClick}
-      className={clsx(
-        "mb-3 grid h-10 w-10 place-items-center rounded-md transition",
+      className={`mb-3 grid h-10 w-10 place-items-center rounded-md transition ${
         active
           ? "bg-panel text-ink"
-          : "text-panel/65 hover:bg-panel/10 hover:text-panel",
-      )}
+          : "text-panel/65 hover:bg-panel/10 hover:text-panel"
+      }`}
     >
       {icon}
     </button>
@@ -499,10 +478,7 @@ function MobileNav({
   return (
     <button
       onClick={onClick}
-      className={clsx(
-        "grid place-items-center",
-        active ? "text-fern" : "text-muted",
-      )}
+      className={`grid place-items-center ${active ? "text-fern" : "text-muted"}`}
     >
       {icon}
     </button>
@@ -515,14 +491,12 @@ const ChatRow = memo(function ChatRow({
   usersMap,
   active,
   onSelect,
-  onPrefetch,
 }: {
   chat: Chat;
   currentUserId: string;
   usersMap: UsersMap;
   active: boolean;
   onSelect: (chatId: string) => void;
-  onPrefetch: (chatId: string) => void;
 }) {
   const others = useMemo(
     () => resolveOtherMembers(chat, currentUserId, usersMap),
@@ -531,12 +505,7 @@ const ChatRow = memo(function ChatRow({
   return (
     <button
       onClick={() => onSelect(chat.id)}
-      onMouseEnter={() => onPrefetch(chat.id)}
-      onFocus={() => onPrefetch(chat.id)}
-      className={clsx(
-        "flex w-full items-center gap-3 border-b border-line/70 px-4 py-3 text-left transition hover:bg-paper",
-        active && "bg-fern-soft",
-      )}
+      className={`flex w-full items-center gap-3 border-b border-line/70 px-4 py-3 text-left transition hover:bg-paper${active ? " bg-fern-soft" : ""}`}
     >
       {chat.isGroup ? (
         <GroupAvatar users={others} />
@@ -579,16 +548,15 @@ const MessageBubble = memo(function MessageBubble({
     <>
       {!mine && <Avatar user={sender} size="sm" />}
       <div
-        className={clsx(
-          "max-w-[82%] rounded-lg px-3 py-2 shadow-sm md:max-w-[62%]",
+        className={`max-w-[82%] rounded-lg px-3 py-2 shadow-sm md:max-w-[62%] ${
           mine
             ? "bg-fern text-white"
-            : "border border-line bg-panel text-ink",
-        )}
+            : "border border-line bg-panel text-ink"
+        }`}
       >
         {message.type === "IMAGE" ? (
           <img
-            src={message.media?.url ?? message.content}
+            src={optimizeMediaUrl(message.media?.url ?? message.content, 640)}
             alt="Message attachment"
             loading="lazy"
             decoding="async"
@@ -600,10 +568,9 @@ const MessageBubble = memo(function MessageBubble({
           </p>
         )}
         <span
-          className={clsx(
-            "mt-1 block text-right text-[11px]",
-            mine ? "text-white/70" : "text-muted",
-          )}
+          className={`mt-1 block text-right text-[11px] ${
+            mine ? "text-white/70" : "text-muted"
+          }`}
         >
           {formatTime(message.createdAt)} {statusLabel}
         </span>
@@ -679,7 +646,7 @@ function ChatHeader({
         </p>
       </div>
       <div className="hidden items-center gap-2 rounded-full border border-line bg-paper px-3 py-1 text-xs text-muted sm:flex">
-        <span className={clsx("h-2 w-2 rounded-full", connectionClass)} />
+        <span className={`h-2 w-2 rounded-full ${connectionClass}`} />
         {connectionLabel}
       </div>
     </header>
@@ -1148,10 +1115,9 @@ function ChatPane({
                 key={row.key}
                 data-index={row.index}
                 ref={virtualizer.measureElement}
-                className={clsx(
-                  "absolute left-0 top-0 flex w-full gap-2 py-1",
-                  mine ? "justify-end" : "justify-start",
-                )}
+                className={`absolute left-0 top-0 flex w-full gap-2 py-1 ${
+                  mine ? "justify-end" : "justify-start"
+                }`}
                 style={{ transform: `translateY(${row.start}px)` }}
               >
                 <MessageBubble
