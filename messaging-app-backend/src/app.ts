@@ -24,6 +24,12 @@ export const createApp = () => {
       xDownloadOptions: false,
       xPermittedCrossDomainPolicies: false,
       originAgentCluster: false,
+      crossOriginOpenerPolicy: false,
+      crossOriginResourcePolicy: false,
+      referrerPolicy: false,
+      xFrameOptions: false,
+      strictTransportSecurity: env.NODE_ENV === "production" ? undefined : false,
+      xContentTypeOptions: true,
     }),
   );
   app.use(
@@ -34,7 +40,7 @@ export const createApp = () => {
         callback(new Error("Not allowed by CORS"));
       },
       credentials: true,
-      exposedHeaders: ["ETag", "X-Wire"],
+      exposedHeaders: ["ETag"],
       maxAge: 86400,
     }),
   );

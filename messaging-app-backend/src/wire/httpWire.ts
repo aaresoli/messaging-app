@@ -412,7 +412,22 @@ export const encodeWireBootstrap = (data: BootstrapInput): WireBootstrapPayload 
   return out;
 };
 
-export const wantsWireV2 = (headers: Record<string, string | string[] | undefined>): boolean => {
+const hasWireToken = (
+  headers: Record<string, string | string[] | undefined>,
+  target: string,
+): boolean => {
   const v = headers["x-wire"];
-  return v === "2" || (Array.isArray(v) && v.includes("2"));
+  if (!v) return false;
+  const raw = Array.isArray(v) ? v.join(",") : v;
+  if (raw === target) return true;
+  for (const part of raw.split(",")) {
+    if (part.trim() === target) return true;
+  }
+  return false;
 };
+
+export const wantsWireV3 = (headers: Record<string, string | string[] | undefined>): boolean =>
+  hasWireToken(headers, "3");
+
+export const wantsWireV2 = (headers: Record<string, string | string[] | undefined>): boolean =>
+  !wantsWireV3(headers) && hasWireToken(headers, "2");

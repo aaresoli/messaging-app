@@ -3,7 +3,8 @@ import type { NextFunction, Request, Response } from "express";
 import { env } from "../config/env.js";
 import { AppError } from "../errors.js";
 
-export const CSRF_COOKIE = "messaging_csrf";
+export const CSRF_COOKIE = "mc";
+export const CSRF_COOKIE_PATH = "/api";
 export const CSRF_HEADER = "x-csrf-token";
 
 const sign = (value: string) =>
@@ -35,7 +36,7 @@ export const setCsrfCookie = (res: Response) => {
     httpOnly: false,
     secure: env.NODE_ENV === "production",
     sameSite: env.NODE_ENV === "production" ? "none" : "lax",
-    path: "/",
+    path: CSRF_COOKIE_PATH,
     maxAge: 24 * 60 * 60 * 1000,
   });
   return token;

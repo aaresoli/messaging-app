@@ -5,6 +5,7 @@ import zlib from "node:zlib";
 import type { Request, Response } from "express";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { CSRF_COOKIE, CSRF_COOKIE_PATH } from "../src/auth/csrf.js";
 import {
   ACCESS_COOKIE,
   REFRESH_COOKIE,
@@ -32,7 +33,15 @@ import {
   encodeWireUsers,
   uuidToB64,
 } from "../src/wire/httpWire.js";
+import {
+  encodeWire3Bootstrap,
+  encodeWire3Chats,
+  encodeWire3MessageAck,
+  encodeWire3Messages,
+  encodeWire3Users,
+} from "../src/wire/httpWire3.js";
 import { decodeWirePayload } from "../../messaging-app-frontend/src/lib/httpWire.js";
+import { decodeWire3 } from "../../messaging-app-frontend/src/lib/httpWire3.js";
 
 function runCompressMiddleware(headers: Record<string, string>, payload: unknown, method = "GET") {
   const req = { method, headers } as unknown as Request;
@@ -190,7 +199,7 @@ describe("performance infrastructure", () => {
     expect(() => messagesQuerySchema.parse({ cursor: "not-a-cursor" })).toThrow();
   });
 
-  it("compresses medium JSON payloads above 64 bytes with brotli", () => {
+  it("compresses medium JSON payloads above 32 bytes with brotli", () => {
     const payload = {
       user: {
         id: "550e8400-e29b-41d4-a716-446655440000",
@@ -204,17 +213,21 @@ describe("performance infrastructure", () => {
     expect(res.body!.length).toBeLessThan(Buffer.byteLength(JSON.stringify(payload)));
   });
 
-  it("uses compact base64url UUID JWTs and scopes refresh cookie to /api/auth", () => {
+  it("uses 52-char HMAC-SHA256 tokens and short scoped cookies", () => {
     const userId = crypto.randomUUID();
     const access = createAccessToken({ id: userId, email: "alice.johnson@example.com" });
     const refresh = createRefreshToken({ id: userId, email: "alice.johnson@example.com" });
 
-    expect(access.length).toBeLessThan(200);
-    expect(refresh.length).toBeLessThan(200);
+    expect(access).toHaveLength(52);
+    expect(refresh).toHaveLength(52);
+    expect(ACCESS_COOKIE).toBe("ma");
+    expect(REFRESH_COOKIE).toBe("mr");
+    expect(CSRF_COOKIE).toBe("mc");
     expect(verifyAccessToken(access).id).toBe(userId);
     expect(verifyRefreshToken(refresh).id).toBe(userId);
     expect(() => verifyAccessToken(refresh)).toThrow();
     expect(() => verifyRefreshToken(access)).toThrow();
+    expect(() => verifyAccessToken(`${access.slice(0, -1)}X`)).toThrow();
 
     const setCalls: Array<{ name: string; opts: Record<string, unknown> }> = [];
     const clearCalls: Array<{ name: string; opts: Record<string, unknown> }> = [];
@@ -236,7 +249,7 @@ describe("performance infrastructure", () => {
     expect(clearCalls.find((c) => c.name === REFRESH_COOKIE)?.opts.path).toBe(REFRESH_COOKIE_PATH);
   });
 
-  it("strips HTML-only helmet and ratelimit headers and supports CORS caching + 304 ETag", async () => {
+  it("strips document-only helmet/ratelimit headers and supports X-Wire: 3 + 304 without Cache-Control", async () => {
     const app = createApp();
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -245,7 +258,7 @@ describe("performance infrastructure", () => {
 
     try {
       const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
-        headers: { "x-wire": "2", origin: "http://localhost:5173" },
+        headers: { "x-wire": "3", origin: "http://localhost:5173" },
       });
       expect(bootRes.status).toBe(200);
       expect(bootRes.headers.get("content-security-policy")).toBeNull();
@@ -253,28 +266,45 @@ describe("performance infrastructure", () => {
       expect(bootRes.headers.get("x-download-options")).toBeNull();
       expect(bootRes.headers.get("x-permitted-cross-domain-policies")).toBeNull();
       expect(bootRes.headers.get("origin-agent-cluster")).toBeNull();
+      expect(bootRes.headers.get("cross-origin-opener-policy")).toBeNull();
+      expect(bootRes.headers.get("cross-origin-resource-policy")).toBeNull();
+      expect(bootRes.headers.get("referrer-policy")).toBeNull();
+      expect(bootRes.headers.get("x-frame-options")).toBeNull();
+      expect(bootRes.headers.get("strict-transport-security")).toBeNull();
       expect(bootRes.headers.get("ratelimit-limit")).toBeNull();
       expect(bootRes.headers.get("x-content-type-options")).toBe("nosniff");
-      expect(bootRes.headers.get("x-wire")).toBe("2");
+      expect(bootRes.headers.get("x-wire")).toBeNull();
+      expect(bootRes.headers.get("content-type")).toBe("application/x-w3");
 
       const etag = bootRes.headers.get("etag");
       expect(etag).toBeTruthy();
       const setCookies = bootRes.headers.getSetCookie();
-      const csrfCookie = setCookies.find((c) => c.startsWith("messaging_csrf="))?.split(";")[0];
+      const csrfCookieEntry = setCookies.find((c) => c.startsWith(`${CSRF_COOKIE}=`));
+      expect(csrfCookieEntry).toContain(`Path=${CSRF_COOKIE_PATH}`);
+      const csrfCookie = csrfCookieEntry?.split(";")[0];
       expect(csrfCookie).toBeTruthy();
 
-      const wireBody = await bootRes.json();
-      expect(wireBody).toMatchObject({ w: 2, k: "b", a: 0 });
+      const wire3Buf = new Uint8Array(await bootRes.arrayBuffer());
+      expect(decodeWire3(wire3Buf)).toMatchObject({ authenticated: false });
 
       const revalRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
         headers: {
-          "x-wire": "2",
+          "x-wire": "3",
           "if-none-match": etag!,
           cookie: csrfCookie!,
         },
       });
       expect(revalRes.status).toBe(304);
+      expect(revalRes.headers.get("cache-control")).toBeNull();
       expect(await revalRes.text()).toBe("");
+
+      // Backwards compatibility: X-Wire: 2 JSON still works
+      const bootV2 = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        headers: { "x-wire": "2", cookie: csrfCookie! },
+      });
+      expect(bootV2.status).toBe(200);
+      expect(bootV2.headers.get("x-wire")).toBe("2");
+      expect(await bootV2.json()).toMatchObject({ w: 2, k: "b", a: 0 });
 
       const preflight = await fetch(`${baseUrl}/api/chats`, {
         method: "OPTIONS",
@@ -293,7 +323,7 @@ describe("performance infrastructure", () => {
     }
   });
 
-  it("losslessly round-trips X-Wire: 2 payloads across users, chats, messages, and bootstrap", () => {
+  it("losslessly round-trips X-Wire: 2 and binary X-Wire: 3 payloads across all endpoints", () => {
     const u1 = crypto.randomUUID();
     const u2 = crypto.randomUUID();
     const u3 = crypto.randomUUID();
@@ -479,5 +509,66 @@ describe("performance infrastructure", () => {
     const stdBytes = Buffer.byteLength(JSON.stringify(bootPayload));
     const wireBytes = Buffer.byteLength(JSON.stringify(wireBoot));
     expect(wireBytes).toBeLessThan(stdBytes * 0.55);
+
+    // X-Wire: 3 binary round-trips
+    const w3Users = encodeWire3Users(usersList);
+    expect(decodeWire3(w3Users)).toEqual({ users: usersList });
+
+    const w3Chats = encodeWire3Chats(chatsPayload);
+    expect(decodeWire3(w3Chats)).toEqual(chatsPayload);
+
+    const w3Msgs = encodeWire3Messages(messagesPayload);
+    expect(decodeWire3(w3Msgs)).toEqual(messagesPayload);
+
+    const w3MsgsOmitted = encodeWire3Messages(omittedSendersPayload);
+    expect(decodeWire3(w3MsgsOmitted)).toEqual(omittedSendersPayload);
+
+    const w3BootUnauth = encodeWire3Bootstrap({ authenticated: false, csrfToken: "csrf-123" });
+    expect(decodeWire3(w3BootUnauth)).toEqual({ authenticated: false, csrfToken: "csrf-123" });
+
+    const w3Boot = encodeWire3Bootstrap(bootPayload);
+    expect(decodeWire3(w3Boot)).toEqual(bootPayload);
+    expect(w3Boot.length).toBeLessThan(wireBytes);
+
+    const textMsgAck = encodeWire3MessageAck({
+      id: m1,
+      chatId: c1,
+      senderId: u1,
+      content: "Hello",
+      type: "TEXT",
+      status: "SENT",
+      createdAt: "2026-05-27T10:00:00.123Z",
+    });
+    expect(textMsgAck.length).toBe(24);
+    expect(decodeWire3(textMsgAck)).toEqual({
+      message: {
+        id: m1,
+        createdAt: "2026-05-27T10:00:00.123Z",
+        status: "SENT",
+        type: "TEXT",
+      },
+    });
+
+    const imageMsg = {
+      id: m2,
+      chatId: c1,
+      senderId: u2,
+      content: "https://res.cloudinary.com/demo/image/upload/pic.png",
+      type: "IMAGE",
+      status: "SENT",
+      createdAt: "2026-05-27T10:01:00.456Z",
+      clientMessageId: "cmsg-img-1",
+      media: {
+        url: "https://res.cloudinary.com/demo/image/upload/pic.png",
+        mimeType: "image/png",
+        size: 12345,
+      },
+      sender: {
+        id: u2,
+        firstName: "Bob",
+        lastName: "Cox",
+      },
+    };
+    expect(decodeWire3(encodeWire3MessageAck(imageMsg))).toEqual({ message: imageMsg });
   });
 });

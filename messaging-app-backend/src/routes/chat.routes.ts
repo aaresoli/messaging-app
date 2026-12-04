@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { getCurrentUser, requireAuth } from "../middleware/auth.js";
+import { sendWire3 } from "../middleware/compress.js";
 import { imageUpload } from "../middleware/upload.js";
 import {
   directChatSchema,
@@ -16,7 +17,8 @@ import {
   startGroupChat,
 } from "../services/chat.service.js";
 import { emitChatRead, emitMessageCreated } from "../realtime/socket.js";
-import { encodeWireChats, encodeWireMessages, wantsWireV2 } from "../wire/httpWire.js";
+import { encodeWireChats, encodeWireMessages, wantsWireV2, wantsWireV3 } from "../wire/httpWire.js";
+import { encodeWire3Chats, encodeWire3MessageAck, encodeWire3Messages } from "../wire/httpWire3.js";
 
 export const chatRouter = Router();
 
@@ -25,6 +27,9 @@ chatRouter.use(requireAuth);
 chatRouter.get("/chats", async (req, res) => {
   const user = getCurrentUser(req);
   const result = await listChats(user.id);
+  if (wantsWireV3(req.headers)) {
+    return sendWire3(req, res, encodeWire3Chats(result));
+  }
   if (wantsWireV2(req.headers)) {
     res.setHeader("X-Wire", "2");
     return res.json(encodeWireChats(result));
@@ -52,6 +57,9 @@ chatRouter.get("/chats/:chatId/messages", async (req, res) => {
   const chatId = String(req.params.chatId);
   const omitSenders = req.query.senders === "0" || req.query.omitSenders === "1";
   const result = await getMessages(user.id, chatId, { ...query, omitSenders });
+  if (wantsWireV3(req.headers)) {
+    return sendWire3(req, res, encodeWire3Messages(result));
+  }
   if (wantsWireV2(req.headers)) {
     res.setHeader("X-Wire", "2");
     return res.json(encodeWireMessages(result));
@@ -73,6 +81,10 @@ chatRouter.post(
       file: req.file,
     });
     emitMessageCreated(message, memberIds);
+    if (wantsWireV3(req.headers)) {
+      res.status(201);
+      return sendWire3(req, res, encodeWire3MessageAck(message));
+    }
     res.status(201).json({ message });
   },
 );
