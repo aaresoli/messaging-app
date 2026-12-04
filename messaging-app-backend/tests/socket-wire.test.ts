@@ -4,6 +4,15 @@ import { io as ioc, type Socket as ClientSocket } from "socket.io-client";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACCESS_COOKIE, createAccessToken } from "../src/auth/tokens.js";
 import {
+  W3_ACK_SUBTYPE,
+  W3_MAGIC,
+  decodeW3Packet,
+  encodeW3Ack,
+  encodeW3Event,
+  hybridSocketParser,
+} from "../src/realtime/binaryParser.js";
+import {
+  WIRE_BINARY_VERSION,
   WIRE_EVENT,
   WIRE_VERSION,
   b64ToUuid,
@@ -102,7 +111,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const connectClient = (
   port: number,
   userId: string,
-  opts: { wireV2?: boolean; queryWire2?: boolean } = {},
+  opts: { wireV2?: boolean; wireV3?: boolean; queryWire2?: boolean } = {},
 ): Promise<ClientSocket> =>
   new Promise((resolve, reject) => {
     const token = createAccessToken({ id: userId, email: `${userId}@example.com` });
@@ -113,6 +122,7 @@ const connectClient = (
       extraHeaders: {
         cookie: `${ACCESS_COOKIE}=${token}`,
       },
+      ...(opts.wireV3 ? { auth: { w: WIRE_BINARY_VERSION }, parser: hybridSocketParser } : {}),
       ...(opts.wireV2 ? { auth: { w: WIRE_VERSION } } : {}),
       ...(opts.queryWire2 ? { query: { w: String(WIRE_VERSION) } } : {}),
     });
@@ -255,6 +265,27 @@ describe("socket wire codec", () => {
     expect(encodeSendAck(U1, ts, "READ")).toEqual([1, uuidToB64(U1), tsMs, 2]);
     expect(encodeWirePresence(0, true, new Date(tsMs))).toEqual([0, 1]);
     expect(encodeWirePresence(0, false, new Date(tsMs), tsMs - 99)).toEqual([0, 0, 99]);
+  });
+
+  it("encodes and decodes w=3 0xB3 binary frames losslessly", () => {
+    const tsMs = Date.parse("2026-05-27T10:00:00.123Z");
+    const tsFrame = encodeW3Event("ts", 0)!;
+    expect(tsFrame[0]).toBe(W3_MAGIC);
+    expect(tsFrame.length).toBe(3);
+    expect(decodeW3Packet(tsFrame).data).toEqual(["ts", 0]);
+
+    const mnFrame = encodeW3Event("mn", [U1, 0, 0, "hello binary", 42])!;
+    expect(mnFrame[0]).toBe(W3_MAGIC);
+    expect(decodeW3Packet(mnFrame).data).toEqual(["mn", [U1, 0, 0, "hello binary", 42]]);
+
+    const msFrame = encodeW3Event("ms", [0, "hi", "a10"], 7)!;
+    expect(decodeW3Packet(msFrame)).toMatchObject({ id: 7, data: ["ms", [0, "hi", "a10"]] });
+
+    const cjAck = encodeW3Ack(W3_ACK_SUBTYPE.CJ, 0, [1, 0, tsMs, [[0, U1]]]);
+    expect(decodeW3Packet(cjAck)).toMatchObject({
+      id: 0,
+      data: [[1, 0, tsMs, [[0, U1]]]],
+    });
   });
 });
 
@@ -417,30 +448,75 @@ describe("socket.io wire protocol & scoped presence integration", () => {
     await srv.close();
   });
 
-  it("achieves major real TCP wire-byte reduction in w=2 vs legacy w=1 session", async () => {
-    const runSession = async (wireV2: boolean) => {
+  it("supports mixed w=3 binary, w=2 JSON, and w=1 legacy clients in the same chat", async () => {
+    const srv = await createTrackedServer();
+    activeServers.push(srv);
+
+    const c1 = await connectClient(srv.port, U1, { wireV3: true });
+    const c2 = await connectClient(srv.port, U2, { wireV2: true });
+    const c5 = await connectClient(srv.port, U5, { wireV2: false });
+    activeClients.push(c1, c2, c5);
+
+    const ack1 = (await new Promise<unknown>((r) =>
+      c1.emit(WIRE_EVENT.CHAT_JOIN, [C1], r),
+    )) as [number, number, number, Array<[number, string]>];
+    const ack2 = (await new Promise<unknown>((r) =>
+      c2.emit(WIRE_EVENT.CHAT_JOIN, [uuidToB64(C1)], r),
+    )) as [number, number, number, Array<[number, string]>];
+    expect(ack1[0]).toBe(1);
+    expect(ack1[1]).toBe(0);
+    expect(ack2[0]).toBe(1);
+
+    const c2Got = new Promise<unknown[]>((r) => c2.once(WIRE_EVENT.MESSAGE_NEW, r));
+    const c5Got = new Promise<{ chatId: string; lastMessage: { content: string } }>((r) =>
+      c5.once("chat:updated", r),
+    );
+    const sendAck = (await new Promise<unknown>((r) =>
+      c1.emit(WIRE_EVENT.MESSAGE_SEND, [0, "Binary w3!", "k10"], r),
+    )) as [number, string, number];
+    expect(sendAck[0]).toBe(1);
+    expect((await c2Got)[3]).toBe("Binary w3!");
+    expect((await c5Got).lastMessage.content).toBe("Binary w3!");
+
+    c1.disconnect();
+    c2.disconnect();
+    c5.disconnect();
+    await srv.close();
+  });
+
+  it("achieves >50% real TCP wire-byte reduction in w=3 binary vs legacy w=1 session", async () => {
+    const runSession = async (mode: "w1" | "w2" | "w3") => {
       const srv = await createTrackedServer();
-      const s1 = await connectClient(srv.port, U1, { wireV2 });
-      const s2 = await connectClient(srv.port, U2, { wireV2 });
-      const s3 = await connectClient(srv.port, U3, { wireV2 });
-      const s4 = await connectClient(srv.port, U4, { wireV2 });
-      const s5 = await connectClient(srv.port, U5, { wireV2 });
+      const opts =
+        mode === "w3" ? { wireV3: true } : mode === "w2" ? { wireV2: true } : {};
+      const s1 = await connectClient(srv.port, U1, opts);
+      const s2 = await connectClient(srv.port, U2, opts);
+      const s3 = await connectClient(srv.port, U3, opts);
+      const s4 = await connectClient(srv.port, U4, opts);
+      const s5 = await connectClient(srv.port, U5, opts);
       await wait(30);
       const afterConnect = srv.getBytes();
 
-      if (wireV2) {
+      if (mode !== "w1") {
         await Promise.all([
-          new Promise((r) => s1.emit(WIRE_EVENT.CHAT_JOIN, [uuidToB64(C1)], r)),
-          new Promise((r) => s2.emit(WIRE_EVENT.CHAT_JOIN, [uuidToB64(C1)], r)),
+          new Promise((r) =>
+            s1.emit(WIRE_EVENT.CHAT_JOIN, [mode === "w3" ? C1 : uuidToB64(C1)], r),
+          ),
+          new Promise((r) =>
+            s2.emit(WIRE_EVENT.CHAT_JOIN, [mode === "w3" ? C1 : uuidToB64(C1)], r),
+          ),
         ]);
         for (let i = 0; i < 10; i++) {
-          const clientMsgId = `88888888-8888-4888-8888-${String(i).padStart(12, "0")}`;
+          const clientMsgId =
+            mode === "w3"
+              ? `k9a2${i}`
+              : uuidToB64(`88888888-8888-4888-8888-${String(i).padStart(12, "0")}`);
           const peerGot = new Promise<void>((r) => s2.once(WIRE_EVENT.MESSAGE_NEW, () => r()));
           const unjoinedGot = new Promise<void>((r) => s5.once(WIRE_EVENT.CHAT_UPDATED, () => r()));
           await new Promise<void>((r) =>
             s1.emit(
               WIRE_EVENT.MESSAGE_SEND,
-              [0, `Message number ${i} over compact wire`, uuidToB64(clientMsgId)],
+              [0, `Message number ${i} over compact wire`, clientMsgId],
               () => r(),
             ),
           );
@@ -512,17 +588,18 @@ describe("socket.io wire protocol & scoped presence integration", () => {
       return { totalBytes, eventBytes, afterConnect };
     };
 
-    const legacy = await runSession(false);
-    const wireV2 = await runSession(true);
+    const legacy = await runSession("w1");
+    const wireV2 = await runSession("w2");
+    const wireV3 = await runSession("w3");
 
-    const totalSavingsPct =
-      ((legacy.totalBytes.total - wireV2.totalBytes.total) / legacy.totalBytes.total) * 100;
-    const eventSavingsPct =
-      ((legacy.eventBytes.total - wireV2.eventBytes.total) / legacy.eventBytes.total) * 100;
+    const w3TotalSavingsPct =
+      ((legacy.totalBytes.total - wireV3.totalBytes.total) / legacy.totalBytes.total) * 100;
+    const w3EventSavingsPct =
+      ((legacy.eventBytes.total - wireV3.eventBytes.total) / legacy.eventBytes.total) * 100;
     console.info(
-      `[socket-wire-test] total: legacy=${legacy.totalBytes.total}B vs w2=${wireV2.totalBytes.total}B (${totalSavingsPct.toFixed(1)}% saved) | events-only: legacy=${legacy.eventBytes.total}B vs w2=${wireV2.eventBytes.total}B (${eventSavingsPct.toFixed(1)}% saved)`,
+      `[socket-wire-test] total: w1=${legacy.totalBytes.total}B w2=${wireV2.totalBytes.total}B w3=${wireV3.totalBytes.total}B (${w3TotalSavingsPct.toFixed(1)}% saved) | events-only: w1=${legacy.eventBytes.total}B w2=${wireV2.eventBytes.total}B w3=${wireV3.eventBytes.total}B (${w3EventSavingsPct.toFixed(1)}% saved)`,
     );
-    expect(wireV2.totalBytes.total).toBeLessThan(legacy.totalBytes.total);
-    expect(wireV2.eventBytes.total).toBeLessThan(legacy.eventBytes.total * 0.5);
+    expect(wireV3.totalBytes.total).toBeLessThan(wireV2.totalBytes.total);
+    expect(wireV3.eventBytes.total).toBeLessThan(legacy.eventBytes.total * 0.5);
   });
 });

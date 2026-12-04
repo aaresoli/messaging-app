@@ -14,6 +14,13 @@ import {
   moveChatToTopOrUpdate,
   useSocketActions,
 } from "../contexts/SocketProvider";
+import {
+  W3_ACK_SUBTYPE,
+  W3_MAGIC,
+  decodeW3Packet,
+  encodeW3Ack,
+  encodeW3Event,
+} from "./socketBinaryParser";
 import { shouldEmitReadReceipt, shouldEmitStopTyping } from "./messages";
 import { formatRelative, formatTime } from "./time";
 import {
@@ -222,6 +229,18 @@ describe("frontend performance helpers", () => {
       isOnline: false,
       lastSeen: "2026-05-27T10:00:00.123Z",
     });
+
+    const short1 = session.shortenClientMessageId(m1);
+    expect(short1.length).toBeLessThan(10);
+    expect(session.shortenClientMessageId(m1)).toBe(short1);
+    expect(session.shortenClientMessageId(u2)).not.toBe(short1);
+
+    // w=3 binary packet codec round-trip
+    const binMn = encodeW3Event("mn", [m1, 0, 0, "binary hello", 500])!;
+    expect(binMn[0]).toBe(W3_MAGIC);
+    expect(decodeW3Packet(binMn).data).toEqual(["mn", [m1, 0, 0, "binary hello", 500]]);
+    const binAck = encodeW3Ack(W3_ACK_SUBTYPE.MS, 2, [1, m1, 500]);
+    expect(decodeW3Packet(binAck)).toEqual({ type: 3, id: 2, data: [[1, m1, 500]] });
   });
 
   it("evaluates stopTyping and markChatRead deduplication helpers", () => {
@@ -485,6 +504,89 @@ describe("lean zero-dep runtime replacements", () => {
       sock.disconnect();
       expect(sent).toContain("41");
       expect(sock.connected).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("handles w=3 binary WebSocket frames in socketClient", async () => {
+    const { Socket } = await vi.importActual<typeof import("./socketClient")>(
+      "./socketClient",
+    );
+    const sent: Array<string | Uint8Array> = [];
+    let latestWs: {
+      binaryType?: string;
+      onopen: (() => void) | null;
+      onmessage: ((ev: { data: string | ArrayBuffer | Uint8Array }) => void) | null;
+      send: (data: string | Uint8Array) => void;
+      close: () => void;
+    } | null = null;
+
+    class MockBinaryWs {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = "blob";
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string | ArrayBuffer | Uint8Array }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        latestWs = this;
+      }
+      send(data: string | Uint8Array) {
+        sent.push(data);
+      }
+      close() {
+        this.readyState = 3;
+        this.onclose?.();
+      }
+    }
+
+    vi.stubGlobal("WebSocket", MockBinaryWs);
+    try {
+      const sock = new Socket("http://localhost:3000", {
+        auth: { w: 3 },
+        reconnection: false,
+      });
+      const onMn = vi.fn();
+      const onAck = vi.fn();
+      sock.on("mn", onMn);
+
+      latestWs!.onopen?.();
+      latestWs!.onmessage?.({ data: '0{"sid":"s1","pingInterval":60000,"pingTimeout":20000}' });
+      expect(sent).toContain('40{"w":3}');
+      latestWs!.onmessage?.({ data: '40{"sid":"s2"}' });
+
+      sock.emit("ms", [0, "bin msg", "k1"], onAck);
+      const lastSent = sent[sent.length - 1];
+      expect(lastSent).toBeInstanceOf(Uint8Array);
+      expect((lastSent as Uint8Array)[0]).toBe(W3_MAGIC);
+
+      const ackFrame = encodeW3Ack(W3_ACK_SUBTYPE.MS, 0, [
+        1,
+        "99999999-9999-4999-8999-999999999999",
+        42,
+      ]);
+      latestWs!.onmessage?.({ data: new Uint8Array(ackFrame).buffer });
+      expect(onAck).toHaveBeenCalledWith([1, "99999999-9999-4999-8999-999999999999", 42]);
+
+      const mnFrame = encodeW3Event("mn", [
+        "99999999-9999-4999-8999-999999999999",
+        0,
+        0,
+        "hello",
+        42,
+      ])!;
+      latestWs!.onmessage?.({ data: mnFrame });
+      expect(onMn).toHaveBeenCalledWith([
+        "99999999-9999-4999-8999-999999999999",
+        0,
+        0,
+        "hello",
+        42,
+      ]);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -14,6 +14,13 @@ import {
   sendMessageFast,
 } from "../services/chat.service.js";
 import {
+  W3_ACK_SUBTYPE,
+  parser as hybridServerParser,
+  tagW3Ack,
+  tagW3Event,
+} from "./binaryParser.js";
+import {
+  WIRE_BINARY_VERSION,
   WIRE_EVENT,
   WIRE_VERSION,
   b64ToUuid,
@@ -49,8 +56,37 @@ type SocketWireData = {
   nextUserAliasId?: number;
 };
 
-const isWireV2Socket = (socket: { data: SocketWireData }) =>
-  socket.data.wireVersion === WIRE_VERSION;
+const isWireCompactSocket = (socket: { data: SocketWireData }) =>
+  (socket.data.wireVersion ?? 1) >= WIRE_VERSION;
+
+const isWireV3Socket = (socket: { data: SocketWireData }) =>
+  socket.data.wireVersion === WIRE_BINARY_VERSION;
+
+const emitWire = (
+  target: Socket,
+  event: string,
+  payload: unknown,
+) => {
+  if (isWireV3Socket(target)) {
+    target.emit(event, tagW3Event(event, payload));
+  } else {
+    target.emit(event, payload);
+  }
+};
+
+const sendWireAck = (
+  socket: Socket,
+  ack: ((res: unknown) => void) | undefined,
+  subtype: number,
+  payload: unknown,
+) => {
+  if (typeof ack !== "function") return;
+  if (isWireV3Socket(socket)) {
+    ack(tagW3Ack(subtype, payload));
+  } else {
+    ack(payload);
+  }
+};
 
 const joinedChats = (socket: { data: SocketWireData }) => {
   if (!socket.data.joinedChatIds) socket.data.joinedChatIds = new Set();
@@ -191,10 +227,11 @@ const emitPresenceToPeers = async (
       if (senderSocket && socketId === senderSocket.id) continue;
       const target = io.sockets.sockets.get(socketId);
       if (!target) continue;
-      if (isWireV2Socket(target)) {
+      if (isWireCompactSocket(target)) {
         const userRef = encodeUserRefForSocket(target, userId);
         const tsVal = encodeTsForSocket(target, lastSeen);
-        target.emit(
+        emitWire(
+          target,
           WIRE_EVENT.PRESENCE_UPDATE,
           encodeWirePresence(userRef, isOnline, tsVal),
         );
@@ -228,11 +265,11 @@ const emitTypingToRoom = (
     if (socketId === senderSocket.id) continue;
     const target = io.sockets.sockets.get(socketId);
     if (!target) continue;
-    if (isWireV2Socket(target)) {
+    if (isWireCompactSocket(target)) {
       const alias = getChatAlias(target, chatId);
       const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
       const userRef = encodeUserRefForSocket(target, userId);
-      target.emit(wireEvent, [chatRef, userRef]);
+      emitWire(target, wireEvent, [chatRef, userRef]);
     } else {
       legacyPayload ??= { chatId, userId };
       target.emit(legacyEvent, legacyPayload);
@@ -242,14 +279,13 @@ const emitTypingToRoom = (
 
 export const attachSocketServer = (server: HttpServer) => {
   io = new Server(server, {
+    parser: hybridServerParser,
     cors: {
       origin: allowedOrigins,
       credentials: true,
     },
-    perMessageDeflate: {
-      threshold: 128,
-    },
-    pingInterval: 45_000,
+    perMessageDeflate: false,
+    pingInterval: 60_000,
     pingTimeout: 20_000,
   });
 
@@ -275,9 +311,19 @@ export const attachSocketServer = (server: HttpServer) => {
     const user = socket.data.user as { id: string; email: string };
     const authW = socket.handshake.auth?.w;
     const queryW = socket.handshake.query?.w;
-    const wireV2 = authW === 2 || authW === "2" || queryW === "2";
-    socket.data.wireVersion = wireV2 ? WIRE_VERSION : 1;
-    if (wireV2) {
+    const wireVersion =
+      authW === WIRE_BINARY_VERSION ||
+      authW === String(WIRE_BINARY_VERSION) ||
+      queryW === String(WIRE_BINARY_VERSION)
+        ? WIRE_BINARY_VERSION
+        : authW === WIRE_VERSION ||
+            authW === String(WIRE_VERSION) ||
+            queryW === String(WIRE_VERSION)
+          ? WIRE_VERSION
+          : 1;
+    const isCompact = wireVersion >= WIRE_VERSION;
+    socket.data.wireVersion = wireVersion;
+    if (isCompact) {
       socket.data.t0Ms = Date.now();
       socket.data.t0Sent = false;
     }
@@ -285,7 +331,7 @@ export const attachSocketServer = (server: HttpServer) => {
     socket.join(userRoom(user.id));
 
     // Register all event listeners synchronously before any async I/O so immediate emits are never dropped
-    if (wireV2) {
+    if (isCompact) {
       socket.on(WIRE_EVENT.CHAT_JOIN, async (payload, ack) => {
         try {
           const rawRef = Array.isArray(payload) ? payload[0] : payload;
@@ -322,10 +368,10 @@ export const attachSocketServer = (server: HttpServer) => {
               joinAck =
                 newMembers.length > 0 ? [1, aliasId, newMembers] : [1, aliasId];
             }
-            ack(joinAck);
+            sendWireAck(socket, ack, W3_ACK_SUBTYPE.CJ, joinAck);
           }
         } catch {
-          if (typeof ack === "function") ack([0, "Unable to join chat"]);
+          sendWireAck(socket, ack, W3_ACK_SUBTYPE.CJ, [0, "Unable to join chat"]);
         }
       });
 
@@ -350,7 +396,7 @@ export const attachSocketServer = (server: HttpServer) => {
           assertJoinedChat(socket, chatId);
           emitTypingToRoom(chatId, user.id, legacyEvent, wireEvent, socket);
         } catch {
-          socket.emit(WIRE_EVENT.SYNC_NEEDED, "chat-membership");
+          emitWire(socket, WIRE_EVENT.SYNC_NEEDED, "chat-membership");
         }
       };
 
@@ -390,10 +436,15 @@ export const attachSocketServer = (server: HttpServer) => {
           emitMessageCreated(message as WireMessageLike, memberIds, socket);
           if (typeof ack === "function") {
             const t0Ms = socket.data.t0Sent ? socket.data.t0Ms : undefined;
-            ack(encodeSendAck(message.id, message.createdAt, message.status, t0Ms));
+            sendWireAck(
+              socket,
+              ack,
+              W3_ACK_SUBTYPE.MS,
+              encodeSendAck(message.id, message.createdAt, message.status, t0Ms),
+            );
           }
         } catch {
-          if (typeof ack === "function") ack([0, "Message failed"]);
+          sendWireAck(socket, ack, W3_ACK_SUBTYPE.MS, [0, "Message failed"]);
         }
       };
 
@@ -408,9 +459,12 @@ export const attachSocketServer = (server: HttpServer) => {
           chatIdSchema.parse({ chatId });
           const readAt = await markChatRead(user.id, chatId);
           emitChatRead(chatId, user.id, readAt, socket);
-          if (typeof ack === "function") ack([1, encodeTsForSocket(socket, readAt)]);
+          sendWireAck(socket, ack, W3_ACK_SUBTYPE.MR, [
+            1,
+            encodeTsForSocket(socket, readAt),
+          ]);
         } catch {
-          if (typeof ack === "function") ack([0]);
+          sendWireAck(socket, ack, W3_ACK_SUBTYPE.MR, [0]);
         }
       });
     } else {
@@ -556,7 +610,7 @@ export const emitMessageCreated = (
       if (senderSocket && socketId === senderSocket.id) continue;
       const target = io.sockets.sockets.get(socketId);
       if (!target) continue;
-      if (isWireV2Socket(target)) {
+      if (isWireCompactSocket(target)) {
         const alias = getChatAlias(target, chatId);
         const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
         const senderRef = encodeUserRefForSocket(target, message.senderId);
@@ -565,7 +619,8 @@ export const emitMessageCreated = (
         const includeClientMsgId =
           Boolean(message.clientMessageId) &&
           (!senderSocket || targetUser?.id === message.senderId);
-        target.emit(
+        emitWire(
+          target,
           WIRE_EVENT.MESSAGE_NEW,
           encodeWireMessageNew(message, chatRef, senderRef, tsVal, includeClientMsgId),
         );
@@ -587,12 +642,13 @@ export const emitMessageCreated = (
       if (roomSockets?.has(socketId)) continue;
       const target = io.sockets.sockets.get(socketId);
       if (!target) continue;
-      if (isWireV2Socket(target)) {
+      if (isWireCompactSocket(target)) {
         const alias = getChatAlias(target, chatId);
         const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
         const senderRef = encodeUserRefForSocket(target, message.senderId);
         const tsVal = encodeTsForSocket(target, message.createdAt);
-        target.emit(
+        emitWire(
+          target,
           WIRE_EVENT.CHAT_UPDATED,
           encodeWireChatUpdated(message, chatRef, senderRef, tsVal),
         );
@@ -622,12 +678,12 @@ export const emitChatRead = (
     if (senderSocket && socketId === senderSocket.id) continue;
     const target = io.sockets.sockets.get(socketId);
     if (!target) continue;
-    if (isWireV2Socket(target)) {
+    if (isWireCompactSocket(target)) {
       const alias = getChatAlias(target, chatId);
       const chatRef = alias !== undefined ? alias : (chatB64 ??= uuidToB64(chatId));
       const userRef = encodeUserRefForSocket(target, userId);
       const readAtVal = encodeTsForSocket(target, readAt);
-      target.emit(WIRE_EVENT.MESSAGE_READ, [chatRef, userRef, readAtVal]);
+      emitWire(target, WIRE_EVENT.MESSAGE_READ, [chatRef, userRef, readAtVal]);
     } else {
       legacyPayload ??= { chatId, userId, readAt };
       target.emit("message:read", legacyPayload);

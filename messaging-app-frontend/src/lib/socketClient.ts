@@ -1,3 +1,11 @@
+import {
+  W3_MAGIC,
+  W3_PACKET_EVENT,
+  decodeW3Packet,
+  encodeW3Event,
+  isW3EventName,
+} from "./socketBinaryParser";
+
 type Listener = (...args: unknown[]) => void;
 
 export type SocketOptions = {
@@ -112,14 +120,42 @@ export class Socket extends Emitter {
     }
 
     this.ws = ws;
+    ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
       this.resetPingWatchdog();
     };
 
     ws.onmessage = (event) => {
-      if (typeof event.data !== "string") return;
-      this.handleEnginePacket(ws, event.data);
+      if (typeof event.data === "string") {
+        this.handleEnginePacket(ws, event.data);
+        return;
+      }
+      const bytes =
+        event.data instanceof Uint8Array
+          ? event.data
+          : event.data instanceof ArrayBuffer
+            ? new Uint8Array(event.data)
+            : ArrayBuffer.isView(event.data)
+              ? new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength)
+              : null;
+      if (bytes && bytes.length >= 2 && bytes[0] === W3_MAGIC) {
+        this.resetPingWatchdog();
+        try {
+          const decoded = decodeW3Packet(bytes);
+          if (decoded.type === W3_PACKET_EVENT) {
+            this.emitLocal(decoded.data[0], decoded.data[1]);
+          } else {
+            const cb = this.acks.get(decoded.id);
+            if (cb) {
+              this.acks.delete(decoded.id);
+              cb(...decoded.data);
+            }
+          }
+        } catch {
+          // ignore malformed binary packet
+        }
+      }
     };
 
     ws.onerror = () => {
@@ -177,8 +213,28 @@ export class Socket extends Emitter {
       return this;
     }
     const last = args[args.length - 1];
+    const hasAck = typeof last === "function";
+    const useBinary =
+      (this.opts.auth?.w === 3 ||
+        this.opts.auth?.w === "3" ||
+        this.opts.query?.w === "3") &&
+      isW3EventName(event);
+
+    if (useBinary) {
+      const id = hasAck ? this.ackId++ : undefined;
+      if (hasAck && id !== undefined) {
+        this.acks.set(id, last as (...a: unknown[]) => void);
+      }
+      const encoded = encodeW3Event(event, args[0], id);
+      if (encoded) {
+        this.ws.send(encoded);
+        return this;
+      }
+      if (id !== undefined) this.acks.delete(id);
+    }
+
     let packet: string;
-    if (typeof last === "function") {
+    if (hasAck) {
       const id = this.ackId++;
       this.acks.set(id, last as (...a: unknown[]) => void);
       packet = `42${id}${JSON.stringify([event, ...args.slice(0, -1)])}`;

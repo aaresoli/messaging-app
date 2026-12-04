@@ -18,8 +18,8 @@ import {
   shouldEmitTyping,
 } from "../lib/messages";
 import {
+  WIRE_BINARY_VERSION,
   WIRE_EVENT,
-  WIRE_VERSION,
   createWireClientSession,
   uuidToB64,
   type WireChatUpdatedTuple,
@@ -151,7 +151,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
     const socket = io(SOCKET_URL, {
       withCredentials: true,
       transports: ["websocket", "polling"],
-      auth: { w: WIRE_VERSION },
+      auth: { w: WIRE_BINARY_VERSION },
       reconnection: true,
       reconnectionAttempts: Infinity,
     });
