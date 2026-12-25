@@ -4,8 +4,8 @@ Production-oriented React/Express messaging app with cookie-based auth, Prisma/P
 
 ## Stack
 
-- Frontend: React 19, Vite 8, React Router 7, TanStack Query, Tailwind CSS 4, Socket.IO client, Vitest.
-- Backend: Node 24 LTS, Express 5, Socket.IO, Prisma 7, Postgres, Zod, Argon2id, httpOnly JWT cookies, CSRF protection, Vitest.
+- Frontend: React 19 (Preact 11 in production builds), Vite 8, Tailwind CSS 4, Vitest. The router, data cache and Socket.IO client are small ones in `messaging-app-frontend/src/lib`.
+- Backend: Node 24 LTS, Express 5, Socket.IO, Prisma 7, Postgres, Zod, Argon2id, httpOnly signed-token cookies, CSRF protection, Vitest.
 
 ## Setup
 

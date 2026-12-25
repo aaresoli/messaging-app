@@ -1,6 +1,6 @@
 import { FormEvent, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { Mail, MessageSquareText, ShieldCheck, UserRound, KeyRound } from "lucide-react";
+import { Link, useNavigate } from "../lib/router";
+import { Mail, MessageSquareText, ShieldCheck, UserRound, KeyRound } from "../components/Icons";
 import { useAuth } from "../contexts/AuthProvider";
 
 type AuthMode = "login" | "register";

@@ -2,18 +2,22 @@ import crypto from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import { env } from "../config/env.js";
 import { AppError } from "../errors.js";
+import { setCompactCookie } from "./tokens.js";
 
-export const CSRF_COOKIE = "messaging_csrf";
+export const CSRF_COOKIE = "mc";
+export const CSRF_COOKIE_PATH = "/api";
 export const CSRF_HEADER = "x-csrf-token";
 
 const sign = (value: string) =>
   crypto
     .createHmac("sha256", env.CSRF_SECRET)
     .update(value)
-    .digest("base64url");
+    .digest()
+    .subarray(0, 16)
+    .toString("base64url");
 
 const createToken = () => {
-  const nonce = crypto.randomBytes(24).toString("base64url");
+  const nonce = crypto.randomBytes(16).toString("base64url");
   return `${nonce}.${sign(nonce)}`;
 };
 
@@ -29,12 +33,12 @@ export const isValidCsrfToken = (token: string | undefined) => {
 
 export const setCsrfCookie = (res: Response) => {
   const token = createToken();
-  res.cookie(CSRF_COOKIE, token, {
+  setCompactCookie(res, CSRF_COOKIE, token, {
     httpOnly: false,
     secure: env.NODE_ENV === "production",
     sameSite: env.NODE_ENV === "production" ? "none" : "lax",
-    path: "/",
-    maxAge: 24 * 60 * 60 * 1000,
+    path: CSRF_COOKIE_PATH,
+    maxAge: 24 * 60 * 60,
   });
   return token;
 };
@@ -45,7 +49,9 @@ export const ensureCsrfCookie = (
   next: NextFunction,
 ) => {
   if (!isValidCsrfToken(req.cookies?.[CSRF_COOKIE])) {
-    setCsrfCookie(res);
+    const token = setCsrfCookie(res);
+    if (!req.cookies) req.cookies = {};
+    req.cookies[CSRF_COOKIE] = token;
   }
   next();
 };

@@ -1,62 +1,166 @@
-const publicUser = (user: any) => ({
+export type UserLike = {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email?: string | null;
+  avatar?: string | null;
+  about?: string | null;
+  isOnline?: boolean;
+  lastSeen?: Date | string;
+};
+
+export type MessageLike = {
+  id: string;
+  chatId?: string;
+  senderId: string;
+  content: string;
+  type: string;
+  status: string;
+  clientMessageId?: string | null;
+  createdAt: Date | string;
+  mediaUrl?: string | null;
+  mediaPublicId?: string | null;
+  mediaMimeType?: string | null;
+  mediaSize?: number | null;
+  sender?: UserLike | null;
+};
+
+export const formatUser = (user: UserLike) => ({
   id: user.id,
   firstName: user.firstName,
   lastName: user.lastName,
-  email: user.email,
-  avatar: user.avatar,
-  about: user.about,
-  isOnline: user.isOnline,
-  lastSeen: user.lastSeen
+  email: user.email ?? "",
+  avatar: user.avatar ?? null,
+  about: user.about ?? null,
+  isOnline: Boolean(user.isOnline),
+  lastSeen: user.lastSeen,
 });
 
-export const formatUser = publicUser;
+export const formatListUser = (user: UserLike) => {
+  const out: Record<string, unknown> = {
+    id: user.id,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    isOnline: Boolean(user.isOnline),
+    lastSeen: user.lastSeen,
+  };
+  if (user.avatar) out.avatar = user.avatar;
+  if (user.about) out.about = user.about;
+  return out;
+};
 
-export const formatMessage = (message: any) => ({
-  id: message.id,
-  chatId: message.chatId,
-  senderId: message.senderId,
-  content: message.content,
-  type: message.type,
-  status: message.status,
-  clientMessageId: message.clientMessageId,
-  createdAt: message.createdAt,
-  updatedAt: message.updatedAt,
-  media: message.mediaUrl
-    ? {
-        url: message.mediaUrl,
-        publicId: message.mediaPublicId,
-        mimeType: message.mediaMimeType,
-        size: message.mediaSize
-      }
-    : null,
-  sender: message.sender ? publicUser(message.sender) : undefined
-});
+export const formatSlimUser = (user: UserLike) => {
+  const out: Record<string, unknown> = {
+    id: user.id,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    isOnline: Boolean(user.isOnline),
+    lastSeen: user.lastSeen,
+  };
+  if (user.avatar) out.avatar = user.avatar;
+  return out;
+};
+
+export const formatSenderSummary = (user: UserLike) => {
+  const out: Record<string, unknown> = {
+    id: user.id,
+    firstName: user.firstName,
+    lastName: user.lastName,
+  };
+  if (user.avatar) out.avatar = user.avatar;
+  return out;
+};
+
+export type FormattedMessage = {
+  id: string;
+  senderId: string;
+  content: string;
+  type: string;
+  status: string;
+  createdAt: Date | string;
+  chatId?: string;
+  clientMessageId?: string;
+  media?: {
+    url: string;
+    mimeType: string | null | undefined;
+    size: number | null | undefined;
+  };
+  sender?: Record<string, unknown>;
+};
+
+export const formatMessage = (
+  message: MessageLike,
+  options: { includeChatId?: boolean; includeSender?: boolean } = {
+    includeChatId: true,
+    includeSender: true,
+  },
+): FormattedMessage => {
+  const out: FormattedMessage = {
+    id: message.id,
+    senderId: message.senderId,
+    content: message.content,
+    type: message.type,
+    status: message.status,
+    createdAt: message.createdAt,
+  };
+  if (options.includeChatId && message.chatId) {
+    out.chatId = message.chatId;
+  }
+  if (message.clientMessageId) {
+    out.clientMessageId = message.clientMessageId;
+  }
+  if (message.mediaUrl) {
+    out.media = {
+      url: message.mediaUrl,
+      mimeType: message.mediaMimeType,
+      size: message.mediaSize,
+    };
+  }
+  if (options.includeSender && message.sender) {
+    out.sender = formatSenderSummary(message.sender);
+  }
+  return out;
+};
+
+export const computeChatName = (
+  explicitName: string | null | undefined,
+  members: UserLike[],
+  currentUserId: string,
+) => {
+  if (explicitName) return explicitName;
+  const others = members.filter((m) => m.id !== currentUserId);
+  if (others.length === 1) return `${others[0].firstName} ${others[0].lastName}`;
+  return others.map((m) => m.firstName).join(", ") || "Saved chat";
+};
 
 export const formatChat = (chat: any, currentUserId: string) => {
-  const members = chat.members?.map((member: any) => ({
-    id: member.id,
-    role: member.role,
-    joinedAt: member.joinedAt,
-    lastReadAt: member.lastReadAt,
-    unreadCount: member.unreadCount,
-    user: publicUser(member.user)
-  }));
-  const currentMembership = members?.find((member: any) => member.user.id === currentUserId);
-  const otherMembers = members?.filter((member: any) => member.user.id !== currentUserId) ?? [];
-  const fallbackName =
-    otherMembers.length === 1
-      ? `${otherMembers[0].user.firstName} ${otherMembers[0].user.lastName}`
-      : otherMembers.map((member: any) => member.user.firstName).join(", ") || "Saved chat";
+  const memberUsers: UserLike[] =
+    chat.members?.map((member: any) => member.user).filter(Boolean) ?? [];
+  const currentMembership = chat.members?.find(
+    (member: any) => (member.userId ?? member.user?.id) === currentUserId,
+  );
+  const users: Record<string, unknown> = {};
+  const memberIds: string[] = [];
+  for (const u of memberUsers) {
+    memberIds.push(u.id);
+    users[u.id] = formatSlimUser(u);
+  }
 
   return {
-    id: chat.id,
-    name: chat.name ?? fallbackName,
-    isGroup: chat.isGroup,
-    createdAt: chat.createdAt,
-    updatedAt: chat.updatedAt,
-    lastMessageAt: chat.lastMessageAt,
-    unreadCount: currentMembership?.unreadCount ?? 0,
-    members,
-    lastMessage: chat.messages?.[0] ? formatMessage(chat.messages[0]) : null
+    chat: {
+      id: chat.id,
+      name: computeChatName(chat.name, memberUsers, currentUserId),
+      isGroup: Boolean(chat.isGroup),
+      lastMessageAt: chat.lastMessageAt,
+      unreadCount: currentMembership?.unreadCount ?? 0,
+      memberIds,
+      lastMessage: chat.messages?.[0]
+        ? formatMessage(chat.messages[0], {
+            includeChatId: false,
+            includeSender: false,
+          })
+        : null,
+    },
+    users,
   };
 };

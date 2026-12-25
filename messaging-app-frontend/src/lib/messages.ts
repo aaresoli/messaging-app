@@ -8,6 +8,24 @@ export const shouldEmitTyping = (
   intervalMs = TYPING_EMIT_INTERVAL_MS,
 ) => !lastSentAt || now - lastSentAt >= intervalMs;
 
+export const shouldEmitStopTyping = (lastSentAt: number | undefined) =>
+  lastSentAt !== undefined;
+
+export const READ_DEDUP_WINDOW_MS = 5000;
+
+export const shouldEmitReadReceipt = (
+  prev: { sentAt: number; lastMsgId?: string } | undefined,
+  unreadCount: number | undefined,
+  lastMsgId: string | undefined,
+  now = Date.now(),
+  windowMs = READ_DEDUP_WINDOW_MS,
+) => {
+  if (!prev) return true;
+  if (unreadCount !== undefined && unreadCount > 0) return true;
+  if (prev.lastMsgId !== lastMsgId) return true;
+  return now - prev.sentAt >= windowMs;
+};
+
 export const createOptimisticMessage = ({
   chatId,
   currentUser,
