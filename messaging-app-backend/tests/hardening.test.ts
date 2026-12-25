@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     chatMember: {
       findUnique: vi.fn(),
+      findMany: vi.fn(),
     },
     message: {
       findUnique: vi.fn(),
@@ -72,6 +73,29 @@ describe("production hardening", () => {
       await import("../src/services/chat.service.js");
 
     expect(getDirectChatKey("user-b", "user-a")).toBe("user-a:user-b");
+  });
+
+  it("never reuses a message ID across chats or texts", async () => {
+    const { sendMessageFast } = await import("../src/services/chat.service.js");
+    const send = (chatId: string, content: string) =>
+      sendMessageFast("sender-1", chatId, { type: "TEXT", content, clientMessageId: "client-1" });
+    mocks.prisma.chatMember.findUnique.mockResolvedValue({ id: "member-1" });
+    mocks.prisma.chatMember.findMany.mockResolvedValue([{ userId: "sender-1" }]);
+    mocks.prisma.message.findUnique.mockResolvedValue({
+      id: "message-1",
+      chatId: "chat-1",
+      senderId: "sender-1",
+      content: "private",
+      type: "TEXT",
+      status: "SENT",
+      createdAt: new Date(0),
+    });
+
+    await expect(send("chat-2", "hello")).rejects.toMatchObject({ statusCode: 409 });
+    await expect(send("chat-2", "private")).rejects.toMatchObject({ statusCode: 409 });
+    await expect(send("chat-1", "hello")).rejects.toMatchObject({ statusCode: 409 });
+    await expect(send("chat-1", "private")).resolves.toMatchObject({ created: false });
+    expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it("cleans up uploaded media if message persistence fails", async () => {

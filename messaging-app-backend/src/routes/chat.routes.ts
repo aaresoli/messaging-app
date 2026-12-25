@@ -74,13 +74,13 @@ chatRouter.post(
     const user = getCurrentUser(req);
     const chatId = String(req.params.chatId);
     const input = messageSchema.parse(req.body);
-    const { message, memberIds } = await sendMessageFast(user.id, chatId, {
+    const { message, memberIds, created } = await sendMessageFast(user.id, chatId, {
       content: input.content,
       type: input.type,
       clientMessageId: input.clientMessageId,
       file: req.file,
     });
-    emitMessageCreated(message, memberIds);
+    if (created) emitMessageCreated(message, memberIds);
     if (wantsWireV3(req.headers)) {
       res.status(201);
       return sendWire3(req, res, encodeWire3MessageAck(message));

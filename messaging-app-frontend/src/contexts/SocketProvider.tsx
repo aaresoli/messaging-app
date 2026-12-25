@@ -81,6 +81,8 @@ const upsertMessage = (messages: Message[] | undefined, message: Message) => {
   return copy;
 };
 
+const SEND_TIMEOUT_MS = 15_000;
+
 export const moveChatToTopOrUpdate = (
   chats: Chat[] | undefined,
   chatId: string,
@@ -409,6 +411,18 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
           createdAt: string;
           status: Message["status"];
         }>((resolve, reject) => {
+          // No reply comes back once the connection drops. Failing here offers a retry, which
+          // reuses the ID, so a message that did arrive is not stored twice.
+          const settle = () => {
+            clearTimeout(timer);
+            sock.off("disconnect", onLost);
+          };
+          const onLost = () => {
+            settle();
+            reject(new Error("Connection lost before the message was confirmed"));
+          };
+          const timer = setTimeout(onLost, SEND_TIMEOUT_MS);
+          sock.on("disconnect", onLost);
           sock.emit(
             WIRE_EVENT.MESSAGE_SEND,
             wireSessionRef.current.encodeSendMessage(
@@ -417,6 +431,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
               clientMessageId,
             ),
             (ack: unknown) => {
+              settle();
               const decoded = wireSessionRef.current.decodeSendAck(ack);
               if (decoded.ok) {
                 resolve({

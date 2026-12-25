@@ -100,6 +100,7 @@ vi.mock("../src/services/chat.service.js", () => ({
           },
         },
         memberIds,
+        created: input.content !== "already stored",
       };
     },
   ),
@@ -423,6 +424,26 @@ describe("socket.io wire protocol & scoped presence integration", () => {
     const ack = await healthy.timeout(2_000).emitWithAck(WIRE_EVENT.CHAT_JOIN, [C1]);
     expect(ack[0]).toBe(1);
     healthy.disconnect();
+    await srv.close();
+  });
+
+  it("confirms a repeated message without sending it out again", async () => {
+    const srv = await createTrackedServer();
+    activeServers.push(srv);
+    const sender = await connectClient(srv.port, U1, { wireV2: true });
+    const receiver = await connectClient(srv.port, U2, { wireV2: true });
+    activeClients.push(sender, receiver);
+    await receiver.emitWithAck(WIRE_EVENT.CHAT_JOIN, [uuidToB64(C1)]);
+    const received: unknown[][] = [];
+    receiver.on(WIRE_EVENT.MESSAGE_NEW, (tuple) => received.push(tuple));
+    const send = (content: string) =>
+      sender.emitWithAck(WIRE_EVENT.MESSAGE_SEND, [uuidToB64(C1), content, uuidToB64(U3)]);
+    expect((await send("already stored"))[0]).toBe(1);
+    expect((await send("new"))[0]).toBe(1);
+    await wait(50);
+    expect(received.map((tuple) => tuple[3])).toEqual(["new"]);
+    sender.disconnect();
+    receiver.disconnect();
     await srv.close();
   });
 

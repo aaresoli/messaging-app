@@ -631,6 +631,22 @@ export const getMessages = async (
   };
 };
 
+// A client message ID marks retries of one message. If it belongs to a message in another chat,
+// or to different text, returning that message would leak it and drop the new one.
+const assertSameMessage = (
+  existing: { chatId?: string; type?: string; content?: string | null },
+  chatId: string,
+  input: { type: "TEXT" | "IMAGE"; content?: string },
+) => {
+  const sameContent = input.type === "IMAGE" || existing.content === input.content;
+  if (existing.chatId !== chatId || existing.type !== input.type || !sameContent) {
+    throw new AppError(409, "This message ID is already in use", "MESSAGE_ID_IN_USE");
+  }
+};
+
+const isUniqueViolation = (error: unknown) =>
+  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "23505";
+
 export const sendMessageFast = async (
   userId: string,
   chatId: string,
@@ -672,7 +688,7 @@ export const sendMessageFast = async (
     const content = input.type === "IMAGE" ? (media?.url ?? "") : (input.content ?? "");
 
     try {
-      const { rows } = await pool.query<{
+      const store = () => pool.query<{
         is_member: boolean;
         created: boolean;
         member_ids: string[] | null;
@@ -736,6 +752,12 @@ export const sendMessageFast = async (
         ],
       );
 
+      // Two copies of one message can race to the insert. The loser runs again and finds the winner.
+      const { rows } = await store().catch((error: unknown) => {
+        if (isUniqueViolation(error)) return store();
+        throw error;
+      });
+
       const row = rows[0];
       if (!row?.is_member || !row.msg) {
         if (media?.publicId) {
@@ -743,6 +765,8 @@ export const sendMessageFast = async (
         }
         throw new AppError(403, "You are not a member of this chat", "NOT_CHAT_MEMBER");
       }
+
+      if (!row.created) assertSameMessage(row.msg, chatId, input);
 
       if (!row.created && media?.publicId) {
         await Promise.resolve(destroyAsset(media.publicId)).catch((error) => {
@@ -761,7 +785,7 @@ export const sendMessageFast = async (
         { includeChatId: true, includeSender: true },
       );
 
-      return { message: formatted, memberIds };
+      return { message: formatted, memberIds, created: row.created };
     } catch (error) {
       if (media?.publicId) {
         await Promise.resolve(destroyAsset(media.publicId)).catch((cleanupError) => {
@@ -789,9 +813,11 @@ export const sendMessageFast = async (
       include: messageInclude,
     });
     if (existing) {
+      assertSameMessage(existing, chatId, input);
       return {
         message: formatMessage(existing, { includeChatId: true, includeSender: true }),
         memberIds: await getChatMemberIds(chatId),
+        created: false,
       };
     }
   }
@@ -820,7 +846,10 @@ export const sendMessageFast = async (
           },
           include: messageInclude,
         });
-        if (existing) return { message: existing, created: false };
+        if (existing) {
+          assertSameMessage(existing, chatId, input);
+          return { message: existing, created: false };
+        }
       }
 
       const message = await tx.message.create({
@@ -869,6 +898,7 @@ export const sendMessageFast = async (
     return {
       message: formatMessage(result.message, { includeChatId: true, includeSender: true }),
       memberIds: await getChatMemberIds(chatId),
+      created: result.created,
     };
   } catch (error) {
     if (media?.publicId) {

@@ -51,6 +51,10 @@ const mockSocketState = vi.hoisted(() => {
       handlers.set(event, list);
       return socket;
     }),
+    off: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+      handlers.set(event, (handlers.get(event) ?? []).filter((fn) => fn !== cb));
+      return socket;
+    }),
     emit,
     disconnect,
     io: {
@@ -230,10 +234,11 @@ describe("frontend performance helpers", () => {
       lastSeen: "2026-05-27T10:00:00.123Z",
     });
 
-    const short1 = session.shortenClientMessageId(m1);
-    expect(short1.length).toBeLessThan(10);
-    expect(session.shortenClientMessageId(m1)).toBe(short1);
-    expect(session.shortenClientMessageId(u2)).not.toBe(short1);
+    // The whole ID goes out, and stays the same after a reconnect
+    const sentId = () => session.encodeSendMessage(c1, "hi", m1)[2];
+    expect(b64ToUuid(sentId()!)).toBe(m1);
+    session.reset();
+    expect(b64ToUuid(sentId()!)).toBe(m1);
 
     // w=3 binary packet codec round-trip
     const binMn = encodeW3Event("mn", [m1, 0, 0, "binary hello", 500])!;
@@ -321,6 +326,20 @@ describe("frontend performance helpers", () => {
     expect(
       mockSocketState.emit.mock.calls.filter(([ev]) => ev === WIRE_EVENT.MESSAGE_READ),
     ).toEqual([[WIRE_EVENT.MESSAGE_READ, 0]]);
+
+    // Losing the connection mid-send fails the send, and the retry carries the same ID
+    const message = { chatId, content: "hi", clientMessageId: msgId };
+    const before = mockSocketState.handlers.get("disconnect")?.length;
+    const lost = result.current.sendTextMessage(message);
+    act(() => mockSocketState.handlers.get("disconnect")?.forEach((fn) => fn("transport close")));
+    await expect(lost).rejects.toThrow("Connection lost");
+    expect(mockSocketState.handlers.get("disconnect")).toHaveLength(before ?? 0);
+    mockSocketState.emit.mockImplementationOnce((_ev, _payload, ack?: (v: unknown) => void) => {
+      ack?.([1, uuidToB64(msgId), Date.now()]);
+    });
+    await expect(result.current.sendTextMessage(message)).resolves.toMatchObject({ id: msgId });
+    const sends = mockSocketState.emit.mock.calls.filter(([ev]) => ev === WIRE_EVENT.MESSAGE_SEND);
+    expect(sends.map(([, payload]) => payload[2])).toEqual([uuidToB64(msgId), uuidToB64(msgId)]);
   });
 });
 

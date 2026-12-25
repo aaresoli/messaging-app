@@ -433,12 +433,12 @@ export const attachSocketServer = (server: HttpServer) => {
             content: payload[1],
             clientMessageId,
           });
-          const { message, memberIds } = await sendMessageFast(user.id, input.chatId, {
+          const { message, memberIds, created } = await sendMessageFast(user.id, input.chatId, {
             content: input.content,
             type: "TEXT",
             clientMessageId: input.clientMessageId,
           });
-          emitMessageCreated(message as WireMessageLike, memberIds, socket);
+          if (created) emitMessageCreated(message as WireMessageLike, memberIds, socket);
           if (typeof ack === "function") {
             const t0Ms = socket.data.t0Sent ? socket.data.t0Ms : undefined;
             sendWireAck(
@@ -527,12 +527,12 @@ export const attachSocketServer = (server: HttpServer) => {
       socket.on("message:new", async (payload, ack) => {
         try {
           const input = socketTextMessageSchema.parse(payload);
-          const { message, memberIds } = await sendMessageFast(user.id, input.chatId, {
+          const { message, memberIds, created } = await sendMessageFast(user.id, input.chatId, {
             content: input.content,
             type: "TEXT",
             clientMessageId: input.clientMessageId,
           });
-          emitMessageCreated(message as WireMessageLike, memberIds, socket);
+          if (created) emitMessageCreated(message as WireMessageLike, memberIds, socket);
           reply(ack, {
             ok: true,
             id: message.id,
