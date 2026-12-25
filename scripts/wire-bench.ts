@@ -760,6 +760,8 @@ function measureStaticFrontend() {
       cwd: ROOT_DIR,
       stdio: VERBOSE ? "inherit" : "pipe",
       env: { ...process.env, NODE_ENV: "production" },
+      // On Windows npm is a .cmd file, which only starts through a shell.
+      shell: process.platform === "win32",
     });
   }
 

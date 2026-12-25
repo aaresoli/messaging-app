@@ -125,5 +125,10 @@ export function useVirtualizer({
     return items;
   };
 
-  return { getTotalSize, getVirtualItems, measureElement };
+  return {
+    getTotalSize,
+    getVirtualItems,
+    measureElement,
+    isVisible: viewport.clientHeight > 0,
+  };
 }

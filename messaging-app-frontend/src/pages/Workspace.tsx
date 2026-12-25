@@ -274,7 +274,7 @@ function WorkspaceInner() {
         </nav>
 
         <aside
-          className={`h-full w-full shrink-0 border-r border-line bg-panel md:w-[22rem]${mobileChatOpen ? " hidden md:block" : ""}`}
+          className={`h-full w-full shrink-0 border-r border-line bg-panel md:w-[22rem] ${mobileChatOpen ? "hidden md:block" : ""}`}
         >
           <div className="flex h-[68px] items-center justify-between border-b border-line px-4">
             <div>
@@ -368,7 +368,7 @@ function WorkspaceInner() {
         </aside>
 
         <section
-          className={`h-full min-w-0 flex-1${!mobileChatOpen ? " hidden md:block" : ""}`}
+          className={`h-full min-w-0 flex-1 ${!mobileChatOpen ? "hidden md:block" : ""}`}
         >
           {activeChat ? (
             <ChatPane
@@ -412,7 +412,7 @@ function WorkspaceInner() {
         </Suspense>
       )}
 
-      <nav className="fixed bottom-0 left-0 right-0 grid h-16 grid-cols-4 border-t border-line bg-panel md:hidden">
+      <nav className={`fixed bottom-0 left-0 right-0 h-16 grid-cols-4 border-t border-line bg-panel md:hidden ${mobileChatOpen ? "hidden" : "grid"}`}>
         <MobileNav
           active={panel === "chats"}
           onClick={() => {
@@ -1037,10 +1037,17 @@ function ChatPane({
     initialOffset,
     overscan: 4,
   });
+  const { isVisible } = virtualizer;
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll || messages.length === 0) return;
+
+    // On phones the pane is hidden until a chat is opened, and a hidden pane cannot scroll.
+    if (!isVisible) {
+      currentChatRef.current = null;
+      return;
+    }
 
     if (olderScrollSnapshotRef.current) {
       const snapshot = olderScrollSnapshotRef.current;
@@ -1060,7 +1067,7 @@ function ChatPane({
     if (distanceFromBottom <= 240) {
       scroll.scrollTop = scroll.scrollHeight;
     }
-  }, [chat.id, messages.length]);
+  }, [chat.id, isVisible, messages.length]);
 
   const rows = virtualizer.getVirtualItems();
   const loadOlderMessages = async () => {
