@@ -88,6 +88,11 @@ const sendWireAck = (
   }
 };
 
+// The client decides what the last argument is, so it may not be a callback.
+const reply = (ack: unknown, payload: unknown) => {
+  if (typeof ack === "function") ack(payload);
+};
+
 const joinedChats = (socket: { data: SocketWireData }) => {
   if (!socket.data.joinedChatIds) socket.data.joinedChatIds = new Set();
   return socket.data.joinedChatIds;
@@ -474,9 +479,9 @@ export const attachSocketServer = (server: HttpServer) => {
           await assertChatMember(chatId, user.id);
           socket.join(chatRoom(chatId));
           joinedChats(socket).add(chatId);
-          ack?.({ ok: true });
+          reply(ack, { ok: true });
         } catch {
-          ack?.({ ok: false, message: "Unable to join chat" });
+          reply(ack, { ok: false, message: "Unable to join chat" });
         }
       });
 
@@ -528,14 +533,14 @@ export const attachSocketServer = (server: HttpServer) => {
             clientMessageId: input.clientMessageId,
           });
           emitMessageCreated(message as WireMessageLike, memberIds, socket);
-          ack?.({
+          reply(ack, {
             ok: true,
             id: message.id,
             createdAt: message.createdAt,
             status: message.status,
           });
         } catch {
-          ack?.({ ok: false, message: "Message failed" });
+          reply(ack, { ok: false, message: "Message failed" });
         }
       });
 
@@ -544,9 +549,9 @@ export const attachSocketServer = (server: HttpServer) => {
           const { chatId } = chatIdSchema.parse(payload);
           const readAt = await markChatRead(user.id, chatId);
           emitChatRead(chatId, user.id, readAt, socket);
-          ack?.({ ok: true, readAt });
+          reply(ack, { ok: true, readAt });
         } catch {
-          ack?.({ ok: false });
+          reply(ack, { ok: false });
         }
       });
     }

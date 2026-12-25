@@ -6,6 +6,7 @@ import { ACCESS_COOKIE, createAccessToken } from "../src/auth/tokens.js";
 import {
   W3_ACK_SUBTYPE,
   W3_MAGIC,
+  decodeClientW3Packet,
   decodeW3Packet,
   encodeW3Ack,
   encodeW3Event,
@@ -167,6 +168,24 @@ const createTrackedServer = async () => {
   return { port: addr.port, getBytes, close };
 };
 
+const oversizedCountFrame = () => {
+  const frame = Buffer.from(encodeW3Ack(W3_ACK_SUBTYPE.CJ, 0, [1, 0, [[0, ""]]]));
+  frame[frame.length - 3] = 0x7f;
+  return frame;
+};
+
+/** Opens a raw connection without signing in, sends one frame, and resolves when it is closed. */
+const sendRawFrame = (port: number, frame: Uint8Array) =>
+  new Promise<void>((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/socket.io/?EIO=4&transport=websocket`);
+    const timer = setTimeout(() => reject(new Error("Connection stayed open")), 3_000);
+    ws.onmessage = () => ws.send(frame);
+    ws.onclose = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+  });
+
 describe("socket wire codec", () => {
   it("round-trips UUIDs to 22-char base64url and passes through non-UUIDs", () => {
     const samples = [
@@ -287,6 +306,74 @@ describe("socket wire codec", () => {
       data: [[1, 0, tsMs, [[0, U1]]]],
     });
   });
+
+  it("rejects truncated frames instead of reading past the end", () => {
+    const frames = [
+      encodeW3Event("cj", [C1], 1)!,
+      encodeW3Event("cl", C1)!,
+      encodeW3Event("ms", [C1, "hello", U1], 7)!,
+      encodeW3Event("mn", [U1, C1, [0, U2], "hello", 42, 1, U3, ["https://x/y", "image/png", 9]])!,
+      encodeW3Event("cu", [C1, U1, [0, U2], "hello", 42, 1, ["https://x/y", "image/png", 9]])!,
+      encodeW3Event("pu", [[0, U1], 0, 42])!,
+      encodeW3Event("sn", "chat-membership")!,
+      encodeW3Ack(W3_ACK_SUBTYPE.CJ, 1, [1, 0, 42, [[0, U1], [1, U2]]]),
+      encodeW3Ack(W3_ACK_SUBTYPE.MS, 1, [1, U1, 42]),
+      encodeW3Ack(W3_ACK_SUBTYPE.MR, 1, [1, 42]),
+    ];
+    for (const frame of frames) {
+      expect(() => decodeW3Packet(frame)).not.toThrow();
+      for (let end = 1; end < frame.length; end++) {
+        expect(() => decodeW3Packet(frame.subarray(0, end))).toThrow();
+      }
+    }
+    // These two may end after the chat, so only the cut points inside a field must fail.
+    for (const frame of [encodeW3Event("ts", [C1, U1])!, encodeW3Event("mr", [C1, U1, 42])!]) {
+      for (let end = 1; end < frame.length; end++) {
+        if (end === 19) continue;
+        expect(() => decodeW3Packet(frame.subarray(0, end))).toThrow();
+      }
+    }
+  });
+
+  it("rejects a member count the frame cannot hold", () => {
+    expect(() => decodeW3Packet(oversizedCountFrame())).toThrow("Invalid member count");
+  });
+
+  it("accepts only client events from clients", () => {
+    for (const frame of [
+      encodeW3Event("cj", [C1], 1)!,
+      encodeW3Event("cl", C1)!,
+      encodeW3Event("ts", 0)!,
+      encodeW3Event("tp", 0)!,
+      encodeW3Event("ms", [0, "hi"], 2)!,
+      encodeW3Event("mr", 0, 3)!,
+    ]) {
+      expect(decodeClientW3Packet(frame)).toEqual(decodeW3Packet(frame));
+    }
+    for (const frame of [
+      encodeW3Event("mn", [U1, 0, 0, "x", 1])!,
+      encodeW3Event("cu", [0, U1, 0, "x", 1])!,
+      encodeW3Event("pu", [0, 1])!,
+      encodeW3Event("sn", "x")!,
+      encodeW3Ack(W3_ACK_SUBTYPE.MR, 1, [1, 42]),
+    ]) {
+      expect(() => decodeClientW3Packet(frame)).toThrow("not allowed");
+    }
+  });
+
+  it("survives random frames", () => {
+    let seed = 1;
+    const next = () => (seed = (seed * 48271) % 2147483647);
+    for (let i = 0; i < 20_000; i++) {
+      const frame = Uint8Array.from({ length: 2 + (next() % 60) }, () => next() & 0xff);
+      frame[0] = W3_MAGIC;
+      try {
+        expect(JSON.stringify(decodeW3Packet(frame)).length).toBeLessThan(2_000);
+      } catch (error) {
+        expect((error as Error).name).toBe("Error");
+      }
+    }
+  });
 });
 
 describe("socket.io wire protocol & scoped presence integration", () => {
@@ -314,6 +401,49 @@ describe("socket.io wire protocol & scoped presence integration", () => {
   afterAll(async () => {
     for (const c of activeClients) c.disconnect();
     for (const s of activeServers) await s.close();
+  });
+
+  it("closes only the connection that sent a bad frame", async () => {
+    const srv = await createTrackedServer();
+    activeServers.push(srv);
+    const healthy = await connectClient(srv.port, U1, { wireV3: true });
+    activeClients.push(healthy);
+
+    const chat = encodeW3Event("cj", [C1], 1)!;
+    await Promise.all(
+      [
+        oversizedCountFrame(),
+        chat.subarray(0, chat.length - 1),
+        encodeW3Event("sn", "x")!,
+        Uint8Array.of(W3_MAGIC, 0xff, 0xff),
+      ].map((frame) => sendRawFrame(srv.port, frame)),
+    );
+
+    expect(healthy.connected).toBe(true);
+    const ack = await healthy.timeout(2_000).emitWithAck(WIRE_EVENT.CHAT_JOIN, [C1]);
+    expect(ack[0]).toBe(1);
+    healthy.disconnect();
+    await srv.close();
+  });
+
+  it("ignores a last argument that is not a callback", async () => {
+    const srv = await createTrackedServer();
+    activeServers.push(srv);
+    const client = await connectClient(srv.port, U1);
+    activeClients.push(client);
+    const failures: unknown[] = [];
+    const onFailure = (reason: unknown) => failures.push(reason);
+    process.on("unhandledRejection", onFailure);
+    for (const event of ["chat:join", "message:new", "message:read"]) {
+      client.emit(event, { chatId: C1, content: "hi" }, "not a callback");
+      client.emit(event, null, "not a callback");
+    }
+    await wait(100);
+    process.off("unhandledRejection", onFailure);
+    expect(failures).toEqual([]);
+    expect(client.connected).toBe(true);
+    client.disconnect();
+    await srv.close();
   });
 
   it("scopes presence updates strictly to users sharing a chat and omits lastSeen when online", async () => {

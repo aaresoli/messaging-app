@@ -34,20 +34,34 @@ class BinReader {
     this.buf = buf;
   }
 
+  // Responses come from the network, so every read checks the bounds first.
+  private take(length: number): number {
+    if (!(length <= this.buf.length - this.pos)) throw new Error("Truncated response");
+    const start = this.pos;
+    this.pos += length;
+    return start;
+  }
+
+  private text(length: number): string {
+    const start = this.take(length);
+    return textDecoder.decode(this.buf.subarray(start, start + length));
+  }
+
   u8(): number {
-    return this.buf[this.pos++];
+    return this.buf[this.take(1)];
   }
 
   uvarint(): number {
     let res = 0;
     let mul = 1;
-    while (this.pos < this.buf.length) {
-      const b = this.buf[this.pos++];
+    for (;;) {
+      const b = this.u8();
       res += (b & 0x7f) * mul;
+      if (res > Number.MAX_SAFE_INTEGER) throw new Error("Number too large");
       if ((b & 0x80) === 0) return res;
       mul *= 128;
+      if (mul > Number.MAX_SAFE_INTEGER) throw new Error("Number too long");
     }
-    return res;
   }
 
   svarint(): number {
@@ -56,15 +70,11 @@ class BinReader {
   }
 
   str(): string {
-    const len = this.uvarint();
-    const slice = this.buf.subarray(this.pos, this.pos + len);
-    this.pos += len;
-    return textDecoder.decode(slice);
+    return this.text(this.uvarint());
   }
 
   uuid16(): string {
-    const p = this.pos;
-    this.pos += 16;
+    const p = this.take(16);
     const b = this.buf;
     return (
       HEX_TABLE[b[p]] +
@@ -93,10 +103,7 @@ class BinReader {
   id(): string {
     const tag = this.uvarint();
     if (tag === 0) return this.uuid16();
-    const len = tag - 1;
-    const slice = this.buf.subarray(this.pos, this.pos + len);
-    this.pos += len;
-    return textDecoder.decode(slice);
+    return this.text(tag - 1);
   }
 }
 

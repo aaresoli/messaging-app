@@ -237,20 +237,34 @@ class BinReader {
     return this.buf.length - this.pos;
   }
 
+  // Frames come from the network, so every read checks the bounds first.
+  private take(length: number): number {
+    if (!(length <= this.buf.length - this.pos)) throw new Error("Truncated frame");
+    const start = this.pos;
+    this.pos += length;
+    return start;
+  }
+
+  private text(length: number): string {
+    const start = this.take(length);
+    return textDecoder.decode(this.buf.subarray(start, start + length));
+  }
+
   u8(): number {
-    return this.buf[this.pos++];
+    return this.buf[this.take(1)];
   }
 
   uvarint(): number {
     let result = 0;
     let mul = 1;
-    while (this.pos < this.buf.length) {
-      const byte = this.buf[this.pos++];
+    for (;;) {
+      const byte = this.u8();
       result += (byte & 0x7f) * mul;
+      if (result > Number.MAX_SAFE_INTEGER) throw new Error("Number too large");
       if ((byte & 0x80) === 0) return result;
       mul *= 128;
+      if (mul > Number.MAX_SAFE_INTEGER) throw new Error("Number too long");
     }
-    return result;
   }
 
   svarint(): number {
@@ -259,38 +273,27 @@ class BinReader {
   }
 
   str(): string {
-    const len = this.uvarint();
-    const out = textDecoder.decode(this.buf.subarray(this.pos, this.pos + len));
-    this.pos += len;
-    return out;
+    return this.text(this.uvarint());
   }
 
   id(): string {
     const tag = this.uvarint();
     if (tag === 0) return "";
     if (tag === 1) {
-      const uuid = formatUuid16(this.buf, this.pos);
-      this.pos += 16;
+      const uuid = formatUuid16(this.buf, this.take(16));
       return uuid;
     }
-    const len = tag - 1;
-    const out = textDecoder.decode(this.buf.subarray(this.pos, this.pos + len));
-    this.pos += len;
-    return out;
+    return this.text(tag - 1);
   }
 
   chatRef(): string | number {
     const tag = this.uvarint();
     if (tag % 2 === 0) return tag / 2;
     if (tag === 1) {
-      const uuid = formatUuid16(this.buf, this.pos);
-      this.pos += 16;
+      const uuid = formatUuid16(this.buf, this.take(16));
       return uuid;
     }
-    const len = (tag - 3) / 2;
-    const out = textDecoder.decode(this.buf.subarray(this.pos, this.pos + len));
-    this.pos += len;
-    return out;
+    return this.text((tag - 3) / 2);
   }
 
   userRef(): number | [number, string] | string {
@@ -299,19 +302,18 @@ class BinReader {
     if (kind === 0) return tag / 4;
     if (kind === 1) {
       const alias = Math.floor(tag / 4);
-      const uuid = formatUuid16(this.buf, this.pos);
-      this.pos += 16;
+      const uuid = formatUuid16(this.buf, this.take(16));
       return [alias, uuid];
     }
     if (tag === 2) {
-      const uuid = formatUuid16(this.buf, this.pos);
-      this.pos += 16;
+      const uuid = formatUuid16(this.buf, this.take(16));
       return uuid;
     }
     if (tag === 3) {
       const alias = this.uvarint();
       return [alias, this.str()];
     }
+    if (tag !== 7) throw new Error("Invalid user reference");
     return this.str();
   }
 }
@@ -516,6 +518,17 @@ export function encodeW3Ack(
   return w.finish();
 }
 
+// The only events a client may send. Acknowledgements and the rest come from the server.
+const CLIENT_EVENTS: ReadonlySet<string> = new Set(["cj", "cl", "ts", "tp", "ms", "mr"]);
+
+export function decodeClientW3Packet(bytes: Uint8Array): Packet {
+  const head = bytes[1] ?? 0;
+  if ((head & 0x07) !== W3_PACKET_EVENT || !CLIENT_EVENTS.has(W3_CODE_EVENT[head >>> 4])) {
+    throw new Error("Packet not allowed from a client");
+  }
+  return decodeW3Packet(bytes);
+}
+
 export function decodeW3Packet(bytes: Uint8Array): Packet {
   const r = new BinReader(bytes);
   const magic = r.u8();
@@ -524,6 +537,9 @@ export function decodeW3Packet(bytes: Uint8Array): Packet {
   const packetType = head & 0x07;
   const hasAck = (head & 0x08) !== 0;
   const code = (head >>> 4) & 0x0f;
+  if (packetType !== W3_PACKET_EVENT && packetType !== W3_PACKET_ACK) {
+    throw new Error("Unknown w3 packet type");
+  }
   const ackId = hasAck ? r.uvarint() : undefined;
 
   if (packetType === W3_PACKET_ACK) {
@@ -544,6 +560,8 @@ export function decodeW3Packet(bytes: Uint8Array): Packet {
       if (flags & 0x02) out.push(r.uvarint());
       if (flags & 0x04) {
         const count = r.uvarint();
+        // Each member takes at least two bytes.
+        if (count * 2 > r.remaining) throw new Error("Invalid member count");
         const members: Array<[number, string]> = [];
         for (let i = 0; i < count; i++) {
           members.push([r.uvarint(), r.id()]);
@@ -729,26 +747,28 @@ function makeEncoder(autoEncodeClientEvents: boolean) {
   };
 }
 
-class HybridDecoder extends BaseDecoder {
-  override add(obj: unknown) {
-    const bytes = toUint8Array(obj);
-    if (bytes && bytes.length >= 2 && bytes[0] === W3_MAGIC) {
-      const packet = decodeW3Packet(bytes);
-      super.emitReserved("decoded", packet);
-      return;
+// A decode error thrown from add() makes Socket.IO close that one connection.
+function makeDecoder(decode: (bytes: Uint8Array) => Packet) {
+  return class HybridDecoder extends BaseDecoder {
+    override add(obj: unknown) {
+      const bytes = toUint8Array(obj);
+      if (bytes && bytes.length >= 2 && bytes[0] === W3_MAGIC) {
+        super.emitReserved("decoded", decode(bytes));
+        return;
+      }
+      super.add(obj);
     }
-    super.add(obj);
-  }
+  };
 }
 
 export const parser = {
   protocol: 5,
   Encoder: makeEncoder(false),
-  Decoder: HybridDecoder,
+  Decoder: makeDecoder(decodeClientW3Packet),
 };
 
 export const hybridSocketParser = {
   protocol: 5,
   Encoder: makeEncoder(true),
-  Decoder: HybridDecoder,
+  Decoder: makeDecoder(decodeW3Packet),
 };

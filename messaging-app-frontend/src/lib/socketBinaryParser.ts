@@ -214,20 +214,34 @@ class BinReader {
     return this.buf.length - this.pos;
   }
 
+  // Frames come from the network, so every read checks the bounds first.
+  private take(length: number): number {
+    if (!(length <= this.buf.length - this.pos)) throw new Error("Truncated frame");
+    const start = this.pos;
+    this.pos += length;
+    return start;
+  }
+
+  private text(length: number): string {
+    const start = this.take(length);
+    return textDecoder.decode(this.buf.subarray(start, start + length));
+  }
+
   u8(): number {
-    return this.buf[this.pos++];
+    return this.buf[this.take(1)];
   }
 
   uvarint(): number {
     let result = 0;
     let mul = 1;
-    while (this.pos < this.buf.length) {
-      const byte = this.buf[this.pos++];
+    for (;;) {
+      const byte = this.u8();
       result += (byte & 0x7f) * mul;
+      if (result > Number.MAX_SAFE_INTEGER) throw new Error("Number too large");
       if ((byte & 0x80) === 0) return result;
       mul *= 128;
+      if (mul > Number.MAX_SAFE_INTEGER) throw new Error("Number too long");
     }
-    return result;
   }
 
   svarint(): number {
@@ -236,38 +250,27 @@ class BinReader {
   }
 
   str(): string {
-    const len = this.uvarint();
-    const out = textDecoder.decode(this.buf.subarray(this.pos, this.pos + len));
-    this.pos += len;
-    return out;
+    return this.text(this.uvarint());
   }
 
   id(): string {
     const tag = this.uvarint();
     if (tag === 0) return "";
     if (tag === 1) {
-      const uuid = formatUuid16(this.buf, this.pos);
-      this.pos += 16;
+      const uuid = formatUuid16(this.buf, this.take(16));
       return uuid;
     }
-    const len = tag - 1;
-    const out = textDecoder.decode(this.buf.subarray(this.pos, this.pos + len));
-    this.pos += len;
-    return out;
+    return this.text(tag - 1);
   }
 
   chatRef(): string | number {
     const tag = this.uvarint();
     if (tag % 2 === 0) return tag / 2;
     if (tag === 1) {
-      const uuid = formatUuid16(this.buf, this.pos);
-      this.pos += 16;
+      const uuid = formatUuid16(this.buf, this.take(16));
       return uuid;
     }
-    const len = (tag - 3) / 2;
-    const out = textDecoder.decode(this.buf.subarray(this.pos, this.pos + len));
-    this.pos += len;
-    return out;
+    return this.text((tag - 3) / 2);
   }
 
   userRef(): number | [number, string] | string {
@@ -276,19 +279,18 @@ class BinReader {
     if (kind === 0) return tag / 4;
     if (kind === 1) {
       const alias = Math.floor(tag / 4);
-      const uuid = formatUuid16(this.buf, this.pos);
-      this.pos += 16;
+      const uuid = formatUuid16(this.buf, this.take(16));
       return [alias, uuid];
     }
     if (tag === 2) {
-      const uuid = formatUuid16(this.buf, this.pos);
-      this.pos += 16;
+      const uuid = formatUuid16(this.buf, this.take(16));
       return uuid;
     }
     if (tag === 3) {
       const alias = this.uvarint();
       return [alias, this.str()];
     }
+    if (tag !== 7) throw new Error("Invalid user reference");
     return this.str();
   }
 }
@@ -510,6 +512,9 @@ export function decodeW3Packet(bytes: Uint8Array): DecodedW3Packet {
   const packetType = head & 0x07;
   const hasAck = (head & 0x08) !== 0;
   const code = (head >>> 4) & 0x0f;
+  if (packetType !== W3_PACKET_EVENT && packetType !== W3_PACKET_ACK) {
+    throw new Error("Unknown w3 packet type");
+  }
   const ackId = hasAck ? r.uvarint() : undefined;
 
   if (packetType === W3_PACKET_ACK) {
@@ -525,6 +530,8 @@ export function decodeW3Packet(bytes: Uint8Array): DecodedW3Packet {
       if (flags & 0x02) out.push(r.uvarint());
       if (flags & 0x04) {
         const count = r.uvarint();
+        // Each member takes at least two bytes.
+        if (count * 2 > r.remaining) throw new Error("Invalid member count");
         const members: Array<[number, string]> = [];
         for (let i = 0; i < count; i++) {
           members.push([r.uvarint(), r.id()]);
