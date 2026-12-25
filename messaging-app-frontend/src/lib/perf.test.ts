@@ -230,10 +230,12 @@ describe("frontend performance helpers", () => {
       lastSeen: "2026-05-27T10:00:00.123Z",
     });
 
-    const short1 = session.shortenClientMessageId(m1);
-    expect(short1.length).toBeLessThan(10);
-    expect(session.shortenClientMessageId(m1)).toBe(short1);
-    expect(session.shortenClientMessageId(u2)).not.toBe(short1);
+    // The server remembers a client id forever, so it must stay whole, and stay the same when a send is retried.
+    const firstTry = decodeW3Packet(encodeW3Event("ms", session.encodeSendMessage(c1, "hi", m1), 1)!);
+    session.reset();
+    const retry = decodeW3Packet(encodeW3Event("ms", session.encodeSendMessage(c1, "hi", m1), 1)!);
+    expect((firstTry.data as [string, unknown[]])[1][2]).toBe(m1);
+    expect((retry.data as [string, unknown[]])[1][2]).toBe(m1);
 
     // w=3 binary packet codec round-trip
     const binMn = encodeW3Event("mn", [m1, 0, 0, "binary hello", 500])!;

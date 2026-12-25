@@ -631,6 +631,20 @@ export const getMessages = async (
   };
 };
 
+/**
+ * A repeated clientMessageId returns the message already stored, so a retry is safe. That holds only within one chat:
+ * the caller sends the result to the requested chat's members, who may not belong to the other chat.
+ */
+const assertSameChat = (storedChatId: string | undefined, chatId: string) => {
+  if (storedChatId !== chatId) {
+    throw new AppError(
+      409,
+      "This message id was already used in another chat",
+      "CLIENT_MESSAGE_ID_REUSED",
+    );
+  }
+};
+
 export const sendMessageFast = async (
   userId: string,
   chatId: string,
@@ -744,6 +758,8 @@ export const sendMessageFast = async (
         throw new AppError(403, "You are not a member of this chat", "NOT_CHAT_MEMBER");
       }
 
+      assertSameChat(row.msg.chatId, chatId);
+
       if (!row.created && media?.publicId) {
         await Promise.resolve(destroyAsset(media.publicId)).catch((error) => {
           logger.warn(
@@ -789,6 +805,7 @@ export const sendMessageFast = async (
       include: messageInclude,
     });
     if (existing) {
+      assertSameChat(existing.chatId, chatId);
       return {
         message: formatMessage(existing, { includeChatId: true, includeSender: true }),
         memberIds: await getChatMemberIds(chatId),
@@ -820,7 +837,10 @@ export const sendMessageFast = async (
           },
           include: messageInclude,
         });
-        if (existing) return { message: existing, created: false };
+        if (existing) {
+          assertSameChat(existing.chatId, chatId);
+          return { message: existing, created: false };
+        }
       }
 
       const message = await tx.message.create({
