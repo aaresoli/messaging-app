@@ -341,6 +341,8 @@ export class Socket extends Emitter {
       }
       this.connected = false;
       this.emitLocal("connect_error", new Error(msg));
+      // The server leaves a refused connection open and silent. Close it, so that another try follows.
+      this.ws?.close();
     }
   }
 

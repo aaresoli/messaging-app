@@ -21,6 +21,7 @@ import {
   encodeW3Ack,
   encodeW3Event,
 } from "./socketBinaryParser";
+import { setCsrfToken } from "./api";
 import { shouldEmitReadReceipt, shouldEmitStopTyping } from "./messages";
 import { formatRelative, formatTime } from "./time";
 import {
@@ -327,12 +328,17 @@ describe("frontend performance helpers", () => {
       mockSocketState.emit.mock.calls.filter(([ev]) => ev === WIRE_EVENT.MESSAGE_READ),
     ).toEqual([[WIRE_EVENT.MESSAGE_READ, 0]]);
 
-    // Losing the connection mid-send fails the send, and the retry carries the same ID
+    // A send that loses its connection goes again over HTTP. If that fails too, the retry carries the same ID
     const message = { chatId, content: "hi", clientMessageId: msgId };
     const before = mockSocketState.handlers.get("disconnect")?.length;
+    setCsrfToken("token");
+    const request = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
     const lost = result.current.sendTextMessage(message);
     act(() => mockSocketState.handlers.get("disconnect")?.forEach((fn) => fn("transport close")));
-    await expect(lost).rejects.toThrow("Connection lost");
+    await expect(lost).rejects.toThrow("Not sent");
+    expect(request).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ clientMessageId: msgId });
+    request.mockRestore();
     expect(mockSocketState.handlers.get("disconnect")).toHaveLength(before ?? 0);
     mockSocketState.emit.mockImplementationOnce((_ev, _payload, ack?: (v: unknown) => void) => {
       ack?.([1, uuidToB64(msgId), Date.now()]);
@@ -517,12 +523,15 @@ describe("lean zero-dep runtime replacements", () => {
       latestWs!.onmessage?.({ data: '42["mn",["id1",0,"u1","hi",100,0]]' });
       expect(onMsg).toHaveBeenCalledWith(["id1", 0, "u1", "hi", 100, 0]);
 
-      latestWs!.onmessage?.({ data: '44{"message":"Unauthorized"}' });
-      expect(onErr).toHaveBeenCalledWith(expect.objectContaining({ message: "Unauthorized" }));
-
       sock.disconnect();
       expect(sent).toContain("41");
       expect(sock.connected).toBe(false);
+
+      sock.connect();
+      latestWs!.onmessage?.({ data: '44{"message":"Unauthorized"}' });
+      expect(onErr).toHaveBeenCalledWith(expect.objectContaining({ message: "Unauthorized" }));
+      expect(sock.connected).toBe(false);
+      sock.disconnect();
     } finally {
       vi.unstubAllGlobals();
     }

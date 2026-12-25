@@ -28,12 +28,9 @@ import {
   type WireReadTuple,
   type WireTypingTuple,
 } from "../lib/socketWire";
-import type { Chat, Message, MessagesPage, User, UsersMap } from "../types";
-
-type MessagesInfiniteData = {
-  pages: MessagesPage[];
-  pageParams: unknown[];
-};
+import { upsertMessage, type MessagesInfiniteData } from "../lib/messagePages";
+import { SEND_TIMEOUT_MS, emitWithReply } from "../lib/socketSend";
+import type { Chat, Message, User, UsersMap } from "../types";
 
 type SocketStatusState = {
   connected: boolean;
@@ -66,22 +63,6 @@ const SOCKET_URL =
 
 const EMPTY_STRING_ARRAY: string[] = [];
 const EMPTY_READ_MAP: Record<string, string> = {};
-
-const upsertMessage = (messages: Message[] | undefined, message: Message) => {
-  if (!messages) return [message];
-  const index = messages.findIndex(
-    (item) =>
-      item.id === message.id ||
-      (message.clientMessageId &&
-        item.clientMessageId === message.clientMessageId),
-  );
-  if (index === -1) return [...messages, message];
-  const copy = [...messages];
-  copy[index] = message;
-  return copy;
-};
-
-const SEND_TIMEOUT_MS = 15_000;
 
 export const moveChatToTopOrUpdate = (
   chats: Chat[] | undefined,
@@ -158,8 +139,11 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
       reconnectionAttempts: Infinity,
     });
     socketRef.current = socket;
+    let missedMessages = false;
+    let renewedSignIn = false;
 
     socket.on("connect", () => {
+      renewedSignIn = false;
       wireSession.reset();
       joinedOnSocket.clear();
       lastTypingSentAt.clear();
@@ -168,8 +152,15 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
       if (joinedChatRef.current) {
         joinChatOnSocket(socket, joinedChatRef.current);
       }
+      if (missedMessages) {
+        // The server does not replay what was sent while this device was away.
+        missedMessages = false;
+        void queryClient.invalidateQueries({ queryKey: ["chats"] });
+        void queryClient.invalidateQueries({ queryKey: ["messages"] });
+      }
     });
     socket.on("disconnect", () => {
+      missedMessages = true;
       joinedOnSocket.clear();
       setStatusState((prev) => ({
         ...prev,
@@ -178,11 +169,23 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
       }));
     });
     socket.on("connect_error", (error) => {
+      missedMessages = true;
       setStatusState({
         connected: false,
         status: "error",
         lastError: error.message,
       });
+      // The sign-in lasts 15 minutes and only an API request renews it, so a device that was away for
+      // longer would be refused every time it tried to reconnect.
+      if (error.message === "Authentication required" && !renewedSignIn) {
+        renewedSignIn = true;
+        void apiFetch("/api/auth/me").then(
+          () => {
+            if (socketRef.current === socket) socket.connect();
+          },
+          () => undefined,
+        );
+      }
     });
     socket.io.on("reconnect_attempt", () => {
       setStatusState((prev) => ({ ...prev, status: "connecting" }));
@@ -207,20 +210,15 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
 
       queryClient.setQueryData<MessagesInfiniteData>(
         ["messages", chatId],
-        (old) => {
-          if (!old) return old;
-          const pages = [...old.pages];
-          const lastPage = pages[pages.length - 1] ?? {
-            messages: [],
-            nextCursor: null,
-          };
-          pages[pages.length - 1] = {
-            ...lastPage,
-            messages: upsertMessage(lastPage.messages, message),
-          };
-          return { ...old, pages };
-        },
+        (old) => upsertMessage(old, message),
       );
+
+      const chats = queryClient.getQueryData<Chat[]>(["chats"]);
+      if (chats && !chats.some((chat) => chat.id === chatId)) {
+        // The first message of a chat someone else just started.
+        void queryClient.invalidateQueries({ queryKey: ["chats"] });
+        return;
+      }
 
       queryClient.setQueryData<Chat[]>(["chats"], (old) =>
         moveChatToTopOrUpdate(old, chatId, (chat) => ({
@@ -228,7 +226,9 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
           lastMessage: message,
           lastMessageAt: message.createdAt,
           unreadCount:
-            incrementUnread && message.senderId !== currentUserId
+            incrementUnread &&
+            message.senderId !== currentUserId &&
+            chat.lastMessage?.id !== message.id
               ? chat.unreadCount + 1
               : chat.unreadCount,
         })),
@@ -406,45 +406,21 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
     }) => {
       const sock = socketRef.current;
       if (sock?.connected) {
-        return new Promise<{
-          id: string;
-          createdAt: string;
-          status: Message["status"];
-        }>((resolve, reject) => {
-          // No reply comes back once the connection drops. Failing here offers a retry, which
-          // reuses the ID, so a message that did arrive is not stored twice.
-          const settle = () => {
-            clearTimeout(timer);
-            sock.off("disconnect", onLost);
+        const answer = await emitWithReply(
+          sock,
+          WIRE_EVENT.MESSAGE_SEND,
+          wireSessionRef.current.encodeSendMessage(chatId, content, clientMessageId),
+        );
+        if (answer) {
+          const decoded = wireSessionRef.current.decodeSendAck(answer.reply);
+          if (!decoded.ok) throw new Error(decoded.message);
+          return {
+            id: decoded.id,
+            createdAt: decoded.createdAt,
+            status: decoded.status,
           };
-          const onLost = () => {
-            settle();
-            reject(new Error("Connection lost before the message was confirmed"));
-          };
-          const timer = setTimeout(onLost, SEND_TIMEOUT_MS);
-          sock.on("disconnect", onLost);
-          sock.emit(
-            WIRE_EVENT.MESSAGE_SEND,
-            wireSessionRef.current.encodeSendMessage(
-              chatId,
-              content,
-              clientMessageId,
-            ),
-            (ack: unknown) => {
-              settle();
-              const decoded = wireSessionRef.current.decodeSendAck(ack);
-              if (decoded.ok) {
-                resolve({
-                  id: decoded.id,
-                  createdAt: decoded.createdAt,
-                  status: decoded.status,
-                });
-              } else {
-                reject(new Error(decoded.message));
-              }
-            },
-          );
-        });
+        }
+        // The connection dropped. Send it again below: the id stops it being stored twice.
       }
 
       const res = await apiFetch<{ message: Message }>(
@@ -452,8 +428,15 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
         {
           method: "POST",
           body: { content, type: "TEXT", clientMessageId },
+          signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
         },
-      );
+      ).catch((error: unknown) => {
+        // The browser's own wording for no connection means nothing to a reader.
+        if (error instanceof TypeError || error instanceof DOMException) {
+          throw new Error("Not sent. Check your connection and try again.");
+        }
+        throw error;
+      });
       return {
         id: res.message.id,
         createdAt: res.message.createdAt,

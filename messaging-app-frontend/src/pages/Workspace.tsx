@@ -49,6 +49,12 @@ import {
   createOptimisticMessage,
   getMessageStatusLabel,
 } from "../lib/messages";
+import {
+  mergeNewestPage,
+  messagesInOrder,
+  upsertMessage,
+  type MessagesInfiniteData,
+} from "../lib/messagePages";
 import { formatRelative, formatTime, fullName } from "../lib/time";
 import type {
   Chat,
@@ -62,11 +68,6 @@ import type {
 
 const GroupDialog = lazy(() => import("../components/GroupDialog"));
 const ProfilePanel = lazy(() => import("../components/ProfilePanel"));
-
-type MessagesInfiniteData = {
-  pages: MessagesPage[];
-  pageParams: unknown[];
-};
 
 const EMPTY_CHATS: Chat[] = [];
 const EMPTY_USERS_MAP: UsersMap = {};
@@ -740,26 +741,7 @@ function MessageComposer({
       revokeObjectUrl(clientMessageId);
       queryClient.setQueryData<MessagesInfiniteData>(
         ["messages", chatId],
-        (old) => {
-          if (!old) return old;
-          const pages = [...old.pages];
-          const lastPage = pages[pages.length - 1] ?? {
-            messages: [],
-            nextCursor: null,
-          };
-          const msgs = lastPage.messages;
-          const idx = msgs.findIndex(
-            (item) =>
-              item.id === message.id ||
-              (clientMessageId && item.clientMessageId === clientMessageId),
-          );
-          const nextMsgs =
-            idx === -1
-              ? [...msgs, message]
-              : msgs.map((item, i) => (i === idx ? message : item));
-          pages[pages.length - 1] = { ...lastPage, messages: nextMsgs };
-          return { ...old, pages };
-        },
+        (old) => upsertMessage(old, message),
       );
       onMessageSent({ ...message, chatId });
     },
@@ -836,16 +818,7 @@ function MessageComposer({
             pages: [{ messages: [optimistic], nextCursor: null }],
             pageParams: [null],
           };
-        const pages = [...old.pages];
-        const lastPage = pages[pages.length - 1] ?? {
-          messages: [],
-          nextCursor: null,
-        };
-        pages[pages.length - 1] = {
-          ...lastPage,
-          messages: [...lastPage.messages, optimistic],
-        };
-        return { ...old, pages };
+        return upsertMessage(old, optimistic);
       },
     );
 
@@ -978,10 +951,11 @@ function ChatPane({
       return page;
     },
     getNextPageParam: (lastPage) => lastPage.nextCursor,
+    mergeFresh: mergeNewestPage,
   });
 
   const messages = useMemo(
-    () => messagesQuery.data?.pages.flatMap((page) => page.messages) ?? [],
+    () => messagesInOrder(messagesQuery.data),
     [messagesQuery.data],
   );
 

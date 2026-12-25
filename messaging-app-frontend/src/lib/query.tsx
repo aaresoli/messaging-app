@@ -94,12 +94,14 @@ export class QueryClient {
     if (Object.is(prev, next) && this.entries.get(keyHash)?.status === "success") {
       return next;
     }
+    const previous = this.entries.get(keyHash);
     this.entries.set(keyHash, {
       data: next,
       error: undefined,
       status: "success",
       updatedAt: Date.now(),
-      invalidated: false,
+      // One live update does not bring back what was missed. Only a fetch does.
+      invalidated: previous?.invalidated ?? false,
     });
     this.notify(keyHash);
     return next;
@@ -289,6 +291,11 @@ export function useInfiniteQuery<TPage, TPageParam = unknown>(options: {
   initialPageParam: TPageParam;
   queryFn: (ctx: { pageParam: TPageParam }) => Promise<TPage>;
   getNextPageParam: (lastPage: TPage) => TPageParam | null | undefined;
+  /** Joins a fresh first page to what is already loaded. Without it, the fresh page replaces everything. */
+  mergeFresh?: (
+    current: InfiniteData<TPage>,
+    fresh: InfiniteData<TPage>,
+  ) => InfiniteData<TPage>;
   enabled?: boolean;
   staleTime?: number;
 }) {
@@ -327,10 +334,14 @@ export function useInfiniteQuery<TPage, TPageParam = unknown>(options: {
           const page = await optsRef.current.queryFn({
             pageParam: optsRef.current.initialPageParam,
           });
-          return {
+          const fresh: InfiniteData<TPage> = {
             pages: [page],
             pageParams: [optsRef.current.initialPageParam],
           };
+          const loaded = client.getEntry<InfiniteData<TPage>>(keyHash).data;
+          return loaded && optsRef.current.mergeFresh
+            ? optsRef.current.mergeFresh(loaded, fresh)
+            : fresh;
         })
         .catch(() => undefined);
     }
