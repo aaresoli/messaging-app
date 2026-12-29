@@ -1,10 +1,12 @@
-import { useMemo } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import { useChatTyping, useSocketStatus } from "../../contexts/SocketProvider";
 import { resolveOtherMembers } from "../../lib/chats";
 import { formatRelative, fullName } from "../../lib/time";
 import type { Chat, UsersMap } from "../../types";
 import { Avatar, GroupAvatar } from "../Avatar";
 import { ArrowLeft } from "../Icons";
+
+const ChatDetails = lazy(() => import("./ChatDetails"));
 
 export function ChatHeader({
   chat,
@@ -18,6 +20,7 @@ export function ChatHeader({
   onBack: () => void;
 }) {
   const { status } = useSocketStatus();
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const typingIds = useChatTyping(chat.id);
   const others = useMemo(
     () => resolveOtherMembers(chat, currentUserId, usersMap),
@@ -56,26 +59,43 @@ export function ChatHeader({
       >
         <ArrowLeft size={20} />
       </button>
-      {chat.isGroup ? (
-        <GroupAvatar users={others} />
-      ) : (
-        <Avatar user={others[0]} />
-      )}
-      <div className="min-w-0 flex-1">
-        <p className="truncate font-semibold">{chat.name}</p>
-        <p className="truncate text-sm text-muted">
-          {typingLabel ??
-            (chat.isGroup
-              ? `${chat.memberIds.length} members`
-              : others[0]?.isOnline
-                ? "Online"
-                : `Last seen ${formatRelative(others[0]?.lastSeen)}`)}
-        </p>
-      </div>
+      <button
+        onClick={() => setDetailsOpen(true)}
+        aria-haspopup="dialog"
+        title={chat.isGroup ? "Group details" : "Chat details"}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left"
+      >
+        {chat.isGroup ? (
+          <GroupAvatar users={others} />
+        ) : (
+          <Avatar user={others[0]} />
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-semibold">{chat.name}</span>
+          <span className="block truncate text-sm text-muted">
+            {typingLabel ??
+              (chat.isGroup
+                ? `${chat.memberIds.length} ${chat.memberIds.length === 1 ? "member" : "members"}`
+                : others[0]?.isOnline
+                  ? "Online"
+                  : `Last seen ${formatRelative(others[0]?.lastSeen)}`)}
+          </span>
+        </span>
+      </button>
       <div className="hidden items-center gap-2 rounded-full border border-line bg-paper px-3 py-1 text-xs text-muted sm:flex">
         <span className={`h-2 w-2 rounded-full ${connectionClass}`} />
         {connectionLabel}
       </div>
+      {detailsOpen && (
+        <Suspense fallback={null}>
+          <ChatDetails
+            chat={chat}
+            currentUserId={currentUserId}
+            usersMap={usersMap}
+            onClose={() => setDetailsOpen(false)}
+          />
+        </Suspense>
+      )}
     </header>
   );
 }

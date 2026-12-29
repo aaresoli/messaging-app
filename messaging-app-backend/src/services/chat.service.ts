@@ -4,17 +4,23 @@ import { logger } from "../config/logger.js";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../errors.js";
 import {
+  cacheChatMembersSince,
   chatMembersCache,
   invalidateChatMembers,
+  membershipTime,
   setCachedChatMembers,
   userProfileCache,
 } from "./cache.js";
 import {
+  chatSettingsExt,
   computeChatName,
   formatChat,
   formatMessage,
   formatSenderSummary,
   formatSlimUser,
+  withExt,
+  type ChatSettings,
+  type Ext,
   type MessageLike,
   type UserLike,
 } from "./formatters.js";
@@ -64,6 +70,7 @@ export const getChatMemberIds = async (chatId: string): Promise<string[]> => {
   const cached = chatMembersCache.get(chatId);
   if (cached) return cached.ids;
 
+  const since = membershipTime();
   const pool = getPool();
   if (pool) {
     const { rows } = await pool.query<{ userId: string }>(
@@ -71,7 +78,7 @@ export const getChatMemberIds = async (chatId: string): Promise<string[]> => {
       [chatId],
     );
     const ids = rows.map((r) => r.userId);
-    if (ids.length > 0) setCachedChatMembers(chatId, ids);
+    if (ids.length > 0 && !cacheChatMembersSince(since, chatId, ids)) return getChatMemberIds(chatId);
     return ids;
   }
 
@@ -80,7 +87,7 @@ export const getChatMemberIds = async (chatId: string): Promise<string[]> => {
     select: { userId: true },
   });
   const ids = members.map((member) => member.userId);
-  if (ids.length > 0) setCachedChatMembers(chatId, ids);
+  if (ids.length > 0) cacheChatMembersSince(since, chatId, ids);
   return ids;
 };
 
@@ -108,6 +115,7 @@ export const assertChatMember = async (chatId: string, userId: string) => {
 };
 
 export const listChats = async (userId: string) => {
+  const since = membershipTime();
   const pool = getPool();
   if (pool) {
     const { rows } = await pool.query<{
@@ -119,7 +127,7 @@ export const listChats = async (userId: string) => {
         unreadCount: number;
         memberIds: string[];
         lastMessage: MessageLike | null;
-      }> | null;
+      } & ChatSettings> | null;
       users_json: UserLike[] | null;
     }>(
       `WITH my_chats AS (
@@ -130,6 +138,9 @@ export const listChats = async (userId: string) => {
            c."lastMessageAt" AS raw_last_msg_at,
            to_char(c."lastMessageAt", ${TS_FMT}) AS "lastMessageAt",
            my_cm."unreadCount" AS "unreadCount",
+           my_cm.pinned,
+           my_cm.muted,
+           my_cm.archived,
            ARRAY(
              SELECT cm2."userId"
              FROM "ChatMember" cm2
@@ -157,7 +168,7 @@ export const listChats = async (userId: string) => {
            LIMIT 1
          ) lm ON true
          WHERE my_cm."userId" = $1
-         ORDER BY c."lastMessageAt" DESC
+         ORDER BY my_cm.archived, my_cm.pinned DESC, c."lastMessageAt" DESC
        ),
        distinct_users AS (
          SELECT DISTINCT u.id, u."firstName", u."lastName", u.avatar, u."isOnline",
@@ -182,7 +193,7 @@ export const listChats = async (userId: string) => {
 
     const chats = (row?.chats_json ?? []).map((c) => {
       const memberIds = c.memberIds ?? [];
-      setCachedChatMembers(c.id, memberIds);
+      cacheChatMembersSince(since, c.id, memberIds);
       const members: UserLike[] = [];
       for (const id of memberIds) {
         const u = usersById.get(id);
@@ -201,6 +212,7 @@ export const listChats = async (userId: string) => {
               includeSender: false,
             })
           : null,
+        ...withExt(chatSettingsExt(c)),
       };
     });
 
@@ -219,6 +231,8 @@ export const listChats = async (userId: string) => {
     Object.assign(users, formatted.users);
     return formatted.chat;
   });
+  const rank = (ext?: Ext) => (ext?.archived ? 2 : ext?.pinned ? 0 : 1);
+  chats.sort((a, b) => rank(a.ext) - rank(b.ext));
   return { chats, users };
 };
 
@@ -233,6 +247,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
     return { ...chatsResult, activeChatId, activeMessages };
   }
 
+  const since = membershipTime();
   const { rows } = await pool.query<{
     chats_json: Array<{
       id: string;
@@ -242,7 +257,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
       unreadCount: number;
       memberIds: string[];
       lastMessage: MessageLike | null;
-    }> | null;
+    } & ChatSettings> | null;
     users_json: UserLike[] | null;
     top_messages: MessageLike[] | null;
   }>(
@@ -254,6 +269,9 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
          c."lastMessageAt" AS raw_last_msg_at,
          to_char(c."lastMessageAt", ${TS_FMT}) AS "lastMessageAt",
          my_cm."unreadCount" AS "unreadCount",
+         my_cm.pinned,
+         my_cm.muted,
+         my_cm.archived,
          ARRAY(
            SELECT cm2."userId"
            FROM "ChatMember" cm2
@@ -281,7 +299,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
          LIMIT 1
        ) lm ON true
        WHERE my_cm."userId" = $1
-       ORDER BY c."lastMessageAt" DESC
+       ORDER BY my_cm.archived, my_cm.pinned DESC, c."lastMessageAt" DESC
      ),
      distinct_users AS (
        SELECT DISTINCT u.id, u."firstName", u."lastName", u.avatar, u."isOnline",
@@ -291,7 +309,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
        JOIN "User" u ON u.id = mid.uid
      ),
      top_chat AS (
-       SELECT id FROM my_chats ORDER BY raw_last_msg_at DESC LIMIT 1
+       SELECT id FROM my_chats ORDER BY archived, pinned DESC, raw_last_msg_at DESC LIMIT 1
      ),
      top_msgs AS (
        SELECT
@@ -327,7 +345,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
 
   const chats = (row?.chats_json ?? []).map((c) => {
     const memberIds = c.memberIds ?? [];
-    setCachedChatMembers(c.id, memberIds);
+    cacheChatMembersSince(since, c.id, memberIds);
     const members: UserLike[] = [];
     for (const id of memberIds) {
       const u = usersById.get(id);
@@ -343,6 +361,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
       lastMessage: c.lastMessage
         ? formatMessage(c.lastMessage, { includeChatId: false, includeSender: false })
         : null,
+      ...withExt(chatSettingsExt(c)),
     };
   });
 
@@ -355,6 +374,17 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
     const oldest = page[page.length - 1];
     const nextCursor = hasMore && oldest ? encodeKeysetCursor(oldest.createdAt, oldest.id) : null;
     const senders: Record<string, unknown> = {};
+    // Someone who has left a group is in none of the member lists, but their messages stay.
+    const formerIds = Array.from(new Set(page.map((m) => m.senderId))).filter(
+      (id) => !usersById.has(id),
+    );
+    if (formerIds.length > 0) {
+      const { rows: former } = await pool.query<UserLike>(
+        `SELECT id, "firstName", "lastName", avatar FROM "User" WHERE id = ANY($1::text[])`,
+        [formerIds],
+      );
+      for (const u of former) senders[u.id] = formatSenderSummary(u);
+    }
     for (const m of page) {
       const u = usersById.get(m.senderId);
       if (u && !senders[m.senderId]) senders[m.senderId] = formatSenderSummary(u);
@@ -704,6 +734,7 @@ export const sendMessageFast = async (
     const content = input.type === "IMAGE" ? (media?.url ?? "") : (input.content ?? "");
 
     try {
+      const since = membershipTime();
       const store = () => pool.query<{
         is_member: boolean;
         created: boolean;
@@ -711,8 +742,12 @@ export const sendMessageFast = async (
         msg: MessageLike | null;
         sender: UserLike | null;
       }>(
+        // Locking the chat, then the sender's own row, waits for any membership change in progress.
+        // A sender who was removed meanwhile is then no longer found.
         `WITH membership AS (
-           SELECT 1 FROM "ChatMember" WHERE "chatId" = $1 AND "userId" = $2
+           SELECT 1 FROM "ChatMember"
+           WHERE "chatId" = (SELECT id FROM "Chat" WHERE id = $1 FOR NO KEY UPDATE) AND "userId" = $2
+           FOR KEY SHARE
          ),
          existing AS (
            SELECT m.id, m."chatId", m."senderId", m.content, m.type, m.status,
@@ -744,7 +779,8 @@ export const sendMessageFast = async (
            WHERE id = $1 AND EXISTS (SELECT 1 FROM inserted)
          ),
          upd_unread AS (
-           UPDATE "ChatMember" SET "unreadCount" = "unreadCount" + 1
+           UPDATE "ChatMember" SET "unreadCount" = "unreadCount" + 1,
+             archived = archived AND muted
            WHERE "chatId" = $1 AND "userId" <> $2 AND EXISTS (SELECT 1 FROM inserted)
          ),
          member_ids AS (
@@ -797,8 +833,10 @@ export const sendMessageFast = async (
         });
       }
 
-      const memberIds = row.member_ids ?? [];
-      if (memberIds.length > 0) setCachedChatMembers(chatId, memberIds);
+      let memberIds = row.member_ids ?? [];
+      if (memberIds.length > 0 && !cacheChatMembersSince(since, chatId, memberIds)) {
+        memberIds = await getChatMemberIds(chatId);
+      }
 
       const formatted = formatMessage(
         { ...row.msg, sender: row.sender },
@@ -903,6 +941,10 @@ export const sendMessageFast = async (
         data: {
           unreadCount: { increment: 1 },
         },
+      });
+      await tx.chatMember.updateMany({
+        where: { chatId, userId: { not: userId }, archived: true, muted: false },
+        data: { archived: false },
       });
 
       return { message, created: true };

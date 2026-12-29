@@ -143,6 +143,18 @@ export const computeChatName = (
   return others.map((m) => m.firstName).join(", ") || "Saved chat";
 };
 
+export type ChatSettings = { pinned?: boolean; muted?: boolean; archived?: boolean };
+
+/** One person's own settings for a chat, with the ones that are off left out. */
+export const chatSettingsExt = (settings: ChatSettings | null | undefined): Ext => ({
+  ...(settings?.pinned ? { pinned: true } : {}),
+  ...(settings?.muted ? { muted: true } : {}),
+  ...(settings?.archived ? { archived: true } : {}),
+});
+
+/** Adds `ext` to a chat only when there is something in it. */
+export const withExt = (ext: Ext): { ext?: Ext } => (Object.keys(ext).length > 0 ? { ext } : {});
+
 export const formatChat = (chat: any, currentUserId: string) => {
   const memberUsers: UserLike[] =
     chat.members?.map((member: any) => member.user).filter(Boolean) ?? [];
@@ -170,6 +182,7 @@ export const formatChat = (chat: any, currentUserId: string) => {
             includeSender: false,
           })
         : null,
+      ...withExt(chatSettingsExt(currentMembership)),
     },
     users,
   };

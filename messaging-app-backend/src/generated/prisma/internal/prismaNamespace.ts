@@ -869,7 +869,10 @@ export const ChatMemberScalarFieldEnum = {
   role: 'role',
   joinedAt: 'joinedAt',
   lastReadAt: 'lastReadAt',
-  unreadCount: 'unreadCount'
+  unreadCount: 'unreadCount',
+  pinned: 'pinned',
+  muted: 'muted',
+  archived: 'archived'
 } as const
 
 export type ChatMemberScalarFieldEnum = (typeof ChatMemberScalarFieldEnum)[keyof typeof ChatMemberScalarFieldEnum]

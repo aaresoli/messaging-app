@@ -50,6 +50,9 @@ model ChatMember {
   joinedAt    DateTime       @default(now())
   lastReadAt  DateTime?
   unreadCount Int            @default(0)
+  pinned      Boolean        @default(false)
+  muted       Boolean        @default(false)
+  archived    Boolean        @default(false)
   chat        Chat           @relation(fields: [chatId], references: [id], onDelete: Cascade)
   user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
 

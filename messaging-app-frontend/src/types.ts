@@ -22,7 +22,13 @@ export type MessageExt = {
   replyTo?: { id: string; senderId: string; type: Message["type"]; content: string; deleted?: true };
   reactions?: Array<{ emoji: string; userIds: string[] }>;
 };
-export type ChatExt = Record<string, unknown>;
+export type ChatExt = {
+  [key: string]: unknown;
+  // The signed-in person's own settings for the chat. Left out when off.
+  pinned?: boolean;
+  muted?: boolean;
+  archived?: boolean;
+};
 
 export type Message = {
   id: string;

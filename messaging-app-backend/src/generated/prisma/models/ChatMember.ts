@@ -42,6 +42,9 @@ export type ChatMemberMinAggregateOutputType = {
   joinedAt: Date | null
   lastReadAt: Date | null
   unreadCount: number | null
+  pinned: boolean | null
+  muted: boolean | null
+  archived: boolean | null
 }
 
 export type ChatMemberMaxAggregateOutputType = {
@@ -52,6 +55,9 @@ export type ChatMemberMaxAggregateOutputType = {
   joinedAt: Date | null
   lastReadAt: Date | null
   unreadCount: number | null
+  pinned: boolean | null
+  muted: boolean | null
+  archived: boolean | null
 }
 
 export type ChatMemberCountAggregateOutputType = {
@@ -62,6 +68,9 @@ export type ChatMemberCountAggregateOutputType = {
   joinedAt: number
   lastReadAt: number
   unreadCount: number
+  pinned: number
+  muted: number
+  archived: number
   _all: number
 }
 
@@ -82,6 +91,9 @@ export type ChatMemberMinAggregateInputType = {
   joinedAt?: true
   lastReadAt?: true
   unreadCount?: true
+  pinned?: true
+  muted?: true
+  archived?: true
 }
 
 export type ChatMemberMaxAggregateInputType = {
@@ -92,6 +104,9 @@ export type ChatMemberMaxAggregateInputType = {
   joinedAt?: true
   lastReadAt?: true
   unreadCount?: true
+  pinned?: true
+  muted?: true
+  archived?: true
 }
 
 export type ChatMemberCountAggregateInputType = {
@@ -102,6 +117,9 @@ export type ChatMemberCountAggregateInputType = {
   joinedAt?: true
   lastReadAt?: true
   unreadCount?: true
+  pinned?: true
+  muted?: true
+  archived?: true
   _all?: true
 }
 
@@ -199,6 +217,9 @@ export type ChatMemberGroupByOutputType = {
   joinedAt: Date
   lastReadAt: Date | null
   unreadCount: number
+  pinned: boolean
+  muted: boolean
+  archived: boolean
   _count: ChatMemberCountAggregateOutputType | null
   _avg: ChatMemberAvgAggregateOutputType | null
   _sum: ChatMemberSumAggregateOutputType | null
@@ -232,6 +253,9 @@ export type ChatMemberWhereInput = {
   joinedAt?: Prisma.DateTimeFilter<"ChatMember"> | Date | string
   lastReadAt?: Prisma.DateTimeNullableFilter<"ChatMember"> | Date | string | null
   unreadCount?: Prisma.IntFilter<"ChatMember"> | number
+  pinned?: Prisma.BoolFilter<"ChatMember"> | boolean
+  muted?: Prisma.BoolFilter<"ChatMember"> | boolean
+  archived?: Prisma.BoolFilter<"ChatMember"> | boolean
   chat?: Prisma.XOR<Prisma.ChatScalarRelationFilter, Prisma.ChatWhereInput>
   user?: Prisma.XOR<Prisma.UserScalarRelationFilter, Prisma.UserWhereInput>
 }
@@ -244,6 +268,9 @@ export type ChatMemberOrderByWithRelationInput = {
   joinedAt?: Prisma.SortOrder
   lastReadAt?: Prisma.SortOrderInput | Prisma.SortOrder
   unreadCount?: Prisma.SortOrder
+  pinned?: Prisma.SortOrder
+  muted?: Prisma.SortOrder
+  archived?: Prisma.SortOrder
   chat?: Prisma.ChatOrderByWithRelationInput
   user?: Prisma.UserOrderByWithRelationInput
 }
@@ -260,6 +287,9 @@ export type ChatMemberWhereUniqueInput = Prisma.AtLeast<{
   joinedAt?: Prisma.DateTimeFilter<"ChatMember"> | Date | string
   lastReadAt?: Prisma.DateTimeNullableFilter<"ChatMember"> | Date | string | null
   unreadCount?: Prisma.IntFilter<"ChatMember"> | number
+  pinned?: Prisma.BoolFilter<"ChatMember"> | boolean
+  muted?: Prisma.BoolFilter<"ChatMember"> | boolean
+  archived?: Prisma.BoolFilter<"ChatMember"> | boolean
   chat?: Prisma.XOR<Prisma.ChatScalarRelationFilter, Prisma.ChatWhereInput>
   user?: Prisma.XOR<Prisma.UserScalarRelationFilter, Prisma.UserWhereInput>
 }, "id" | "chatId_userId">
@@ -272,6 +302,9 @@ export type ChatMemberOrderByWithAggregationInput = {
   joinedAt?: Prisma.SortOrder
   lastReadAt?: Prisma.SortOrderInput | Prisma.SortOrder
   unreadCount?: Prisma.SortOrder
+  pinned?: Prisma.SortOrder
+  muted?: Prisma.SortOrder
+  archived?: Prisma.SortOrder
   _count?: Prisma.ChatMemberCountOrderByAggregateInput
   _avg?: Prisma.ChatMemberAvgOrderByAggregateInput
   _max?: Prisma.ChatMemberMaxOrderByAggregateInput
@@ -290,6 +323,9 @@ export type ChatMemberScalarWhereWithAggregatesInput = {
   joinedAt?: Prisma.DateTimeWithAggregatesFilter<"ChatMember"> | Date | string
   lastReadAt?: Prisma.DateTimeNullableWithAggregatesFilter<"ChatMember"> | Date | string | null
   unreadCount?: Prisma.IntWithAggregatesFilter<"ChatMember"> | number
+  pinned?: Prisma.BoolWithAggregatesFilter<"ChatMember"> | boolean
+  muted?: Prisma.BoolWithAggregatesFilter<"ChatMember"> | boolean
+  archived?: Prisma.BoolWithAggregatesFilter<"ChatMember"> | boolean
 }
 
 export type ChatMemberCreateInput = {
@@ -298,6 +334,9 @@ export type ChatMemberCreateInput = {
   joinedAt?: Date | string
   lastReadAt?: Date | string | null
   unreadCount?: number
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
   chat: Prisma.ChatCreateNestedOneWithoutMembersInput
   user: Prisma.UserCreateNestedOneWithoutMembershipsInput
 }
@@ -310,6 +349,9 @@ export type ChatMemberUncheckedCreateInput = {
   joinedAt?: Date | string
   lastReadAt?: Date | string | null
   unreadCount?: number
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
 }
 
 export type ChatMemberUpdateInput = {
@@ -318,6 +360,9 @@ export type ChatMemberUpdateInput = {
   joinedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   lastReadAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   unreadCount?: Prisma.IntFieldUpdateOperationsInput | number
+  pinned?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  muted?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  archived?: Prisma.BoolFieldUpdateOperationsInput | boolean
   chat?: Prisma.ChatUpdateOneRequiredWithoutMembersNestedInput
   user?: Prisma.UserUpdateOneRequiredWithoutMembershipsNestedInput
 }
@@ -330,6 +375,9 @@ export type ChatMemberUncheckedUpdateInput = {
   joinedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   lastReadAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   unreadCount?: Prisma.IntFieldUpdateOperationsInput | number
+  pinned?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  muted?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  archived?: Prisma.BoolFieldUpdateOperationsInput | boolean
 }
 
 export type ChatMemberCreateManyInput = {
@@ -340,6 +388,9 @@ export type ChatMemberCreateManyInput = {
   joinedAt?: Date | string
   lastReadAt?: Date | string | null
   unreadCount?: number
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
 }
 
 export type ChatMemberUpdateManyMutationInput = {
@@ -348,6 +399,9 @@ export type ChatMemberUpdateManyMutationInput = {
   joinedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   lastReadAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   unreadCount?: Prisma.IntFieldUpdateOperationsInput | number
+  pinned?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  muted?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  archived?: Prisma.BoolFieldUpdateOperationsInput | boolean
 }
 
 export type ChatMemberUncheckedUpdateManyInput = {
@@ -358,6 +412,9 @@ export type ChatMemberUncheckedUpdateManyInput = {
   joinedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   lastReadAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   unreadCount?: Prisma.IntFieldUpdateOperationsInput | number
+  pinned?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  muted?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  archived?: Prisma.BoolFieldUpdateOperationsInput | boolean
 }
 
 export type ChatMemberListRelationFilter = {
@@ -383,6 +440,9 @@ export type ChatMemberCountOrderByAggregateInput = {
   joinedAt?: Prisma.SortOrder
   lastReadAt?: Prisma.SortOrder
   unreadCount?: Prisma.SortOrder
+  pinned?: Prisma.SortOrder
+  muted?: Prisma.SortOrder
+  archived?: Prisma.SortOrder
 }
 
 export type ChatMemberAvgOrderByAggregateInput = {
@@ -397,6 +457,9 @@ export type ChatMemberMaxOrderByAggregateInput = {
   joinedAt?: Prisma.SortOrder
   lastReadAt?: Prisma.SortOrder
   unreadCount?: Prisma.SortOrder
+  pinned?: Prisma.SortOrder
+  muted?: Prisma.SortOrder
+  archived?: Prisma.SortOrder
 }
 
 export type ChatMemberMinOrderByAggregateInput = {
@@ -407,6 +470,9 @@ export type ChatMemberMinOrderByAggregateInput = {
   joinedAt?: Prisma.SortOrder
   lastReadAt?: Prisma.SortOrder
   unreadCount?: Prisma.SortOrder
+  pinned?: Prisma.SortOrder
+  muted?: Prisma.SortOrder
+  archived?: Prisma.SortOrder
 }
 
 export type ChatMemberSumOrderByAggregateInput = {
@@ -519,6 +585,9 @@ export type ChatMemberCreateWithoutUserInput = {
   joinedAt?: Date | string
   lastReadAt?: Date | string | null
   unreadCount?: number
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
   chat: Prisma.ChatCreateNestedOneWithoutMembersInput
 }
 
@@ -529,6 +598,9 @@ export type ChatMemberUncheckedCreateWithoutUserInput = {
   joinedAt?: Date | string
   lastReadAt?: Date | string | null
   unreadCount?: number
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
 }
 
 export type ChatMemberCreateOrConnectWithoutUserInput = {
@@ -568,6 +640,9 @@ export type ChatMemberScalarWhereInput = {
   joinedAt?: Prisma.DateTimeFilter<"ChatMember"> | Date | string
   lastReadAt?: Prisma.DateTimeNullableFilter<"ChatMember"> | Date | string | null
   unreadCount?: Prisma.IntFilter<"ChatMember"> | number
+  pinned?: Prisma.BoolFilter<"ChatMember"> | boolean
+  muted?: Prisma.BoolFilter<"ChatMember"> | boolean
+  archived?: Prisma.BoolFilter<"ChatMember"> | boolean
 }
 
 export type ChatMemberCreateWithoutChatInput = {
@@ -576,6 +651,9 @@ export type ChatMemberCreateWithoutChatInput = {
   joinedAt?: Date | string
   lastReadAt?: Date | string | null
   unreadCount?: number
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
   user: Prisma.UserCreateNestedOneWithoutMembershipsInput
 }
 
@@ -586,6 +664,9 @@ export type ChatMemberUncheckedCreateWithoutChatInput = {
   joinedAt?: Date | string
   lastReadAt?: Date | string | null
   unreadCount?: number
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
 }
 
 export type ChatMemberCreateOrConnectWithoutChatInput = {
@@ -621,6 +702,9 @@ export type ChatMemberCreateManyUserInput = {
   joinedAt?: Date | string
   lastReadAt?: Date | string | null
   unreadCount?: number
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
 }
 
 export type ChatMemberUpdateWithoutUserInput = {
@@ -629,6 +713,9 @@ export type ChatMemberUpdateWithoutUserInput = {
   joinedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   lastReadAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   unreadCount?: Prisma.IntFieldUpdateOperationsInput | number
+  pinned?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  muted?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  archived?: Prisma.BoolFieldUpdateOperationsInput | boolean
   chat?: Prisma.ChatUpdateOneRequiredWithoutMembersNestedInput
 }
 
@@ -639,6 +726,9 @@ export type ChatMemberUncheckedUpdateWithoutUserInput = {
   joinedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   lastReadAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   unreadCount?: Prisma.IntFieldUpdateOperationsInput | number
+  pinned?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  muted?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  archived?: Prisma.BoolFieldUpdateOperationsInput | boolean
 }
 
 export type ChatMemberUncheckedUpdateManyWithoutUserInput = {
@@ -648,6 +738,9 @@ export type ChatMemberUncheckedUpdateManyWithoutUserInput = {
   joinedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   lastReadAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   unreadCount?: Prisma.IntFieldUpdateOperationsInput | number
+  pinned?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  muted?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  archived?: Prisma.BoolFieldUpdateOperationsInput | boolean
 }
 
 export type ChatMemberCreateManyChatInput = {
@@ -657,6 +750,9 @@ export type ChatMemberCreateManyChatInput = {
   joinedAt?: Date | string
   lastReadAt?: Date | string | null
   unreadCount?: number
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
 }
 
 export type ChatMemberUpdateWithoutChatInput = {
@@ -665,6 +761,9 @@ export type ChatMemberUpdateWithoutChatInput = {
   joinedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   lastReadAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   unreadCount?: Prisma.IntFieldUpdateOperationsInput | number
+  pinned?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  muted?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  archived?: Prisma.BoolFieldUpdateOperationsInput | boolean
   user?: Prisma.UserUpdateOneRequiredWithoutMembershipsNestedInput
 }
 
@@ -675,6 +774,9 @@ export type ChatMemberUncheckedUpdateWithoutChatInput = {
   joinedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   lastReadAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   unreadCount?: Prisma.IntFieldUpdateOperationsInput | number
+  pinned?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  muted?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  archived?: Prisma.BoolFieldUpdateOperationsInput | boolean
 }
 
 export type ChatMemberUncheckedUpdateManyWithoutChatInput = {
@@ -684,6 +786,9 @@ export type ChatMemberUncheckedUpdateManyWithoutChatInput = {
   joinedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   lastReadAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   unreadCount?: Prisma.IntFieldUpdateOperationsInput | number
+  pinned?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  muted?: Prisma.BoolFieldUpdateOperationsInput | boolean
+  archived?: Prisma.BoolFieldUpdateOperationsInput | boolean
 }
 
 
@@ -696,6 +801,9 @@ export type ChatMemberSelect<ExtArgs extends runtime.Types.Extensions.InternalAr
   joinedAt?: boolean
   lastReadAt?: boolean
   unreadCount?: boolean
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
   chat?: boolean | Prisma.ChatDefaultArgs<ExtArgs>
   user?: boolean | Prisma.UserDefaultArgs<ExtArgs>
 }, ExtArgs["result"]["chatMember"]>
@@ -708,6 +816,9 @@ export type ChatMemberSelectCreateManyAndReturn<ExtArgs extends runtime.Types.Ex
   joinedAt?: boolean
   lastReadAt?: boolean
   unreadCount?: boolean
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
   chat?: boolean | Prisma.ChatDefaultArgs<ExtArgs>
   user?: boolean | Prisma.UserDefaultArgs<ExtArgs>
 }, ExtArgs["result"]["chatMember"]>
@@ -720,6 +831,9 @@ export type ChatMemberSelectUpdateManyAndReturn<ExtArgs extends runtime.Types.Ex
   joinedAt?: boolean
   lastReadAt?: boolean
   unreadCount?: boolean
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
   chat?: boolean | Prisma.ChatDefaultArgs<ExtArgs>
   user?: boolean | Prisma.UserDefaultArgs<ExtArgs>
 }, ExtArgs["result"]["chatMember"]>
@@ -732,9 +846,12 @@ export type ChatMemberSelectScalar = {
   joinedAt?: boolean
   lastReadAt?: boolean
   unreadCount?: boolean
+  pinned?: boolean
+  muted?: boolean
+  archived?: boolean
 }
 
-export type ChatMemberOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "chatId" | "userId" | "role" | "joinedAt" | "lastReadAt" | "unreadCount", ExtArgs["result"]["chatMember"]>
+export type ChatMemberOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "chatId" | "userId" | "role" | "joinedAt" | "lastReadAt" | "unreadCount" | "pinned" | "muted" | "archived", ExtArgs["result"]["chatMember"]>
 export type ChatMemberInclude<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
   chat?: boolean | Prisma.ChatDefaultArgs<ExtArgs>
   user?: boolean | Prisma.UserDefaultArgs<ExtArgs>
@@ -762,6 +879,9 @@ export type $ChatMemberPayload<ExtArgs extends runtime.Types.Extensions.Internal
     joinedAt: Date
     lastReadAt: Date | null
     unreadCount: number
+    pinned: boolean
+    muted: boolean
+    archived: boolean
   }, ExtArgs["result"]["chatMember"]>
   composites: {}
 }
@@ -1194,6 +1314,9 @@ export interface ChatMemberFieldRefs {
   readonly joinedAt: Prisma.FieldRef<"ChatMember", 'DateTime'>
   readonly lastReadAt: Prisma.FieldRef<"ChatMember", 'DateTime'>
   readonly unreadCount: Prisma.FieldRef<"ChatMember", 'Int'>
+  readonly pinned: Prisma.FieldRef<"ChatMember", 'Boolean'>
+  readonly muted: Prisma.FieldRef<"ChatMember", 'Boolean'>
+  readonly archived: Prisma.FieldRef<"ChatMember", 'Boolean'>
 }
     
 
