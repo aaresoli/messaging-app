@@ -18,5 +18,9 @@
   "devDependencies": {
     "concurrently": "^10.1.0",
     "prettier": "^3.6.2"
+  },
+  "overrides": {
+    "mysql2": "^3.27.0",
+    "effect": "^3.22.6"
   }
 }
