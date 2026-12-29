@@ -9,6 +9,9 @@ export type UserLike = {
   lastSeen?: Date | string;
 };
 
+// Fields added after the compact wire formats were fixed. They travel as JSON at the end of a response.
+export type Ext = Record<string, unknown>;
+
 export type MessageLike = {
   id: string;
   chatId?: string;
@@ -23,6 +26,7 @@ export type MessageLike = {
   mediaMimeType?: string | null;
   mediaSize?: number | null;
   sender?: UserLike | null;
+  ext?: Ext | null;
 };
 
 export const formatUser = (user: UserLike) => ({
@@ -86,6 +90,7 @@ export type FormattedMessage = {
     size: number | null | undefined;
   };
   sender?: Record<string, unknown>;
+  ext?: Ext;
 };
 
 export const formatMessage = (
@@ -119,6 +124,7 @@ export const formatMessage = (
   if (options.includeSender && message.sender) {
     out.sender = formatSenderSummary(message.sender);
   }
+  if (message.ext && Object.keys(message.ext).length > 0) out.ext = message.ext;
   return out;
 };
 

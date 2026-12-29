@@ -13,6 +13,10 @@ export type SenderSummary = Pick<User, "id" | "firstName" | "lastName" | "avatar
 
 export type UsersMap = Record<string, User>;
 
+// Fields added after the compact wire formats were fixed. Each feature adds its own here.
+export type MessageExt = Record<string, unknown>;
+export type ChatExt = Record<string, unknown>;
+
 export type Message = {
   id: string;
   chatId?: string;
@@ -28,6 +32,7 @@ export type Message = {
     size?: number | null;
   } | null;
   sender?: SenderSummary;
+  ext?: MessageExt;
 };
 
 export type Chat = {
@@ -38,6 +43,7 @@ export type Chat = {
   unreadCount: number;
   memberIds: string[];
   lastMessage: Message | null;
+  ext?: ChatExt;
 };
 
 export type ChatsResponse = {

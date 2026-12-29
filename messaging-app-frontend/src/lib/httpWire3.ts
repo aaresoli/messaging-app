@@ -1,8 +1,10 @@
 import type {
   BootstrapResponse,
   Chat,
+  ChatExt,
   ChatsResponse,
   Message,
+  MessageExt,
   MessagesPage,
   SenderSummary,
   User,
@@ -32,6 +34,10 @@ class BinReader {
 
   constructor(buf: Uint8Array) {
     this.buf = buf;
+  }
+
+  get remaining(): number {
+    return this.buf.length - this.pos;
   }
 
   // Responses come from the network, so every read checks the bounds first.
@@ -183,6 +189,16 @@ const readCursor = (r: BinReader, t0: number): string => {
   return r.id();
 };
 
+const readExt = (r: BinReader, messages: Array<Message | null>, chats: Chat[] = []) => {
+  if (r.remaining === 0) return;
+  const { m, c } = JSON.parse(r.str()) as {
+    m: Record<string, MessageExt>;
+    c: Record<string, ChatExt>;
+  };
+  for (const message of messages) if (message && m[message.id]) message.ext = m[message.id];
+  for (const chat of chats) if (c[chat.id]) chat.ext = c[chat.id];
+};
+
 export const decodeWire3 = <T>(buf: Uint8Array): T => {
   const r = new BinReader(buf);
   const kind = r.u8();
@@ -225,6 +241,7 @@ export const decodeWire3 = <T>(buf: Uint8Array): T => {
     for (let i = 0; i < chatCount; i++) {
       chats.push(readChat(r, t0, userIds));
     }
+    readExt(r, chats.map((chat) => chat.lastMessage), chats);
     return { chats, users } satisfies ChatsResponse as T;
   }
 
@@ -254,6 +271,7 @@ export const decodeWire3 = <T>(buf: Uint8Array): T => {
       messages.push(readMsg(r, t0, userIds));
     }
     const nextCursor = hasNextCursor ? readCursor(r, t0) : null;
+    readExt(r, messages);
     const out: MessagesPage = {
       messages,
       ...(senders !== undefined ? { senders } : {}),
@@ -380,6 +398,11 @@ export const decodeWire3 = <T>(buf: Uint8Array): T => {
       activeMessages = { messages, senders, nextCursor };
     }
 
+    readExt(
+      r,
+      [...chats.map((chat) => chat.lastMessage), ...(activeMessages?.messages ?? [])],
+      chats,
+    );
     return {
       authenticated: true,
       csrfToken,
@@ -432,6 +455,7 @@ export const decodeWire3 = <T>(buf: Uint8Array): T => {
       if (hasAvatar) sender.avatar = r.str();
       msg.sender = sender;
     }
+    readExt(r, [msg]);
     return { message: msg } as T;
   }
 
