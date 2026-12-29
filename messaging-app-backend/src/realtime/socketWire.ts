@@ -12,6 +12,7 @@ export const WIRE_EVENT = {
   MESSAGE_READ: "mr",
   PRESENCE_UPDATE: "pu",
   SYNC_NEEDED: "sn",
+  CHAT_EVENT: "ev",
 } as const;
 
 const B64_ALPHABET =

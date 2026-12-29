@@ -1,4 +1,4 @@
-import type { FormattedMessage, UserLike } from "../services/formatters.js";
+import type { Ext, FormattedMessage, UserLike } from "../services/formatters.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MSG_TYPES = ["TEXT", "IMAGE", "VIDEO", "AUDIO", "FILE"] as const;
@@ -128,6 +128,7 @@ type ChatInput = {
   unreadCount: number;
   memberIds: string[];
   lastMessage: FormattedMessage | null;
+  ext?: Ext;
 };
 
 type SenderInput = {
@@ -260,6 +261,19 @@ const writeCursor = (w: BinWriter, cursor: string, t0: number) => {
   w.id(cursor);
 };
 
+// Older clients stop reading before this, so new fields do not break them.
+const writeExt = (
+  w: BinWriter,
+  messages: Array<FormattedMessage | null>,
+  chats: ChatInput[] = [],
+) => {
+  const m: Record<string, Ext> = {};
+  const c: Record<string, Ext> = {};
+  for (const message of messages) if (message?.ext) m[message.id] = message.ext;
+  for (const chat of chats) if (chat.ext) c[chat.id] = chat.ext;
+  if (Object.keys(m).length > 0 || Object.keys(c).length > 0) w.str(JSON.stringify({ m, c }));
+};
+
 export const encodeWire3Users = (users: Array<UserLike | Record<string, unknown>>): Buffer => {
   const typedUsers = users as UserLike[];
   const t0 = pickBaseTs(typedUsers[0]?.lastSeen);
@@ -312,6 +326,7 @@ export const encodeWire3Chats = (data: {
     writeChat(w, chat, t0, userIdxMap);
   }
 
+  writeExt(w, data.chats.map((chat) => chat.lastMessage), data.chats);
   return w.toBuffer();
 };
 
@@ -363,6 +378,7 @@ export const encodeWire3Messages = (data: MessagesInput): Buffer => {
     writeCursor(w, data.nextCursor, t0);
   }
 
+  writeExt(w, data.messages);
   return w.toBuffer();
 };
 
@@ -508,12 +524,17 @@ export const encodeWire3Bootstrap = (data: BootstrapInput): Buffer => {
     }
   }
 
+  writeExt(
+    w,
+    [...data.chats.map((chat) => chat.lastMessage), ...(data.activeMessages?.messages ?? [])],
+    data.chats,
+  );
   return w.toBuffer();
 };
 
 export const encodeWire3MessageAck = (message: FormattedMessage): Buffer => {
   const tsMs = toMs(message.createdAt) ?? Date.now();
-  if (message.type === "TEXT" && !message.media && UUID_RE.test(message.id)) {
+  if (message.type === "TEXT" && !message.media && !message.ext && UUID_RE.test(message.id)) {
     const w = new BinWriter(24);
     w.u8(W3_KIND.MSG_ACK_TEXT);
     w.uuid16(message.id);
@@ -553,5 +574,6 @@ export const encodeWire3MessageAck = (message: FormattedMessage): Buffer => {
       w.u8(0);
     }
   }
+  writeExt(w, [message]);
   return w.toBuffer();
 };

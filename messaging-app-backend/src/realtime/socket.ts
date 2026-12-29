@@ -665,6 +665,14 @@ export const emitMessageCreated = (
   }
 };
 
+export type ChatEvent = { type: string; chatId: string; data: unknown };
+
+/** Tells every open device of these users that something in a chat changed. Sent as plain JSON. */
+export const emitChatEvent = (userIds: string[], event: ChatEvent) => {
+  if (!io || userIds.length === 0) return;
+  io.to(userIds.map(userRoom)).emit(WIRE_EVENT.CHAT_EVENT, event);
+};
+
 export const emitChatRead = (
   chatId: string,
   userId: string,

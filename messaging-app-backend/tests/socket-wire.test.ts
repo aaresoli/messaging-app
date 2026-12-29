@@ -599,6 +599,29 @@ describe("socket.io wire protocol & scoped presence integration", () => {
     await srv.close();
   });
 
+  it("sends a chat event once to every device of the named users only, whatever format they use", async () => {
+    const srv = await createTrackedServer();
+    activeServers.push(srv);
+    const devices = [
+      await connectClient(srv.port, U1, { wireV3: true }),
+      await connectClient(srv.port, U1, { wireV2: true }),
+      await connectClient(srv.port, U2, { wireV2: false }),
+    ];
+    const outsider = await connectClient(srv.port, U3, { wireV3: true });
+    activeClients.push(...devices, outsider);
+
+    const got = [...devices, outsider].map(() => [] as unknown[]);
+    [...devices, outsider].forEach((client, i) =>
+      client.on(WIRE_EVENT.CHAT_EVENT, (event) => got[i].push(event)),
+    );
+    const { emitChatEvent } = await import("../src/realtime/socket.js");
+    const event = { type: "test", chatId: C1, data: { n: 1 } };
+    emitChatEvent([U1, U2], event);
+
+    await vi.waitFor(() => expect(got.slice(0, 3)).toEqual([[event], [event], [event]]));
+    expect(got[3]).toEqual([]);
+  });
+
   it("supports mixed w=3 binary, w=2 JSON, and w=1 legacy clients in the same chat", async () => {
     const srv = await createTrackedServer();
     activeServers.push(srv);

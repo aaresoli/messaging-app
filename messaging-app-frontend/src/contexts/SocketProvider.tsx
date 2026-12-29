@@ -30,6 +30,7 @@ import {
 } from "../lib/socketWire";
 import { upsertMessage, type MessagesInfiniteData } from "../lib/messagePages";
 import { SEND_TIMEOUT_MS, emitWithReply } from "../lib/socketSend";
+import { applyChatEvent, type ChatEvent } from "../lib/chatEvents";
 import type { Chat, Message, User, UsersMap } from "../types";
 
 type SocketStatusState = {
@@ -319,6 +320,10 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
           [userId]: readAt,
         },
       }));
+    });
+
+    socket.on(WIRE_EVENT.CHAT_EVENT, (event: ChatEvent) => {
+      applyChatEvent(event, { queryClient, currentUserId });
     });
 
     socket.on(WIRE_EVENT.SYNC_NEEDED, () => {
