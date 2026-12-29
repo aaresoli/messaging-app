@@ -48,4 +48,5 @@ RUN npm prune --omit=dev
 
 # Start the server by default, this can be overwritten at runtime
 EXPOSE 3000
-CMD [ "npm", "run", "start" ]
+# Not through npm, which does not pass on the signal to stop.
+CMD [ "node", "dist/server.js" ]
