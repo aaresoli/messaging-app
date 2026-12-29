@@ -49,7 +49,8 @@ type SocketActions = {
     chatId: string;
     content: string;
     clientMessageId: string;
-  }) => Promise<{ id: string; createdAt: string; status: Message["status"] }>;
+    replyToId?: string;
+  }) => Promise<Pick<Message, "id" | "createdAt" | "status"> & Partial<Message>>;
   markChatRead: (chatId: string) => void;
 };
 
@@ -397,13 +398,16 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
       chatId,
       content,
       clientMessageId,
+      replyToId,
     }: {
       chatId: string;
       content: string;
       clientMessageId: string;
+      replyToId?: string;
     }) => {
       const sock = socketRef.current;
-      if (sock?.connected) {
+      // The packed socket message has no room for what it replies to.
+      if (sock?.connected && !replyToId) {
         const answer = await emitWithReply(
           sock,
           WIRE_EVENT.MESSAGE_SEND,
@@ -425,7 +429,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
         `/api/chats/${chatId}/messages`,
         {
           method: "POST",
-          body: { content, type: "TEXT", clientMessageId },
+          body: { content, type: "TEXT", clientMessageId, replyToId },
           signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
         },
       ).catch((error: unknown) => {
@@ -435,11 +439,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
         }
         throw error;
       });
-      return {
-        id: res.message.id,
-        createdAt: res.message.createdAt,
-        status: res.message.status,
-      };
+      return res.message;
     },
     [],
   );

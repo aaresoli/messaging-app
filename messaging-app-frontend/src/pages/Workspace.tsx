@@ -4,11 +4,13 @@ import { LogOut, MessageCircle, Plus, Search, Settings, Users } from "../compone
 import { ChatPane } from "../components/chat/ChatPane";
 import { ChatList } from "../components/chat/ChatList";
 import { MobileNav, RailButton } from "../components/chat/NavButtons";
+import { SearchResults } from "../components/chat/SearchResults";
 import { useAuth } from "../contexts/AuthProvider";
 import { SocketProvider, moveChatToTopOrUpdate, useSocketActions } from "../contexts/SocketProvider";
 import { apiFetch } from "../lib/api";
 import "../lib/groups";
 import { isChatArchived, sortChats } from "../lib/chats";
+import type { JumpTarget } from "../lib/messageWindow";
 import { useQuery, useQueryClient } from "../lib/query";
 import { fullName } from "../lib/time";
 import type { Chat, ChatsResponse, Message, User, UsersMap } from "../types";
@@ -33,6 +35,7 @@ function WorkspaceInner() {
   const { joinChat, leaveChat, markChatRead } = useSocketActions();
   const queryClient = useQueryClient();
   const [activeChatId, setActiveChatId] = useState<string | null | undefined>();
+  const [jump, setJump] = useState<JumpTarget | null>(null);
   const [panel, setPanel] = useState<"chats" | "users" | "profile">("chats");
   const [search, setSearch] = useState("");
   const [groupOpen, setGroupOpen] = useState(false);
@@ -104,8 +107,17 @@ function WorkspaceInner() {
 
   const handleSelectChat = useCallback((chatId: string) => {
     setActiveChatId(chatId);
+    setJump(null);
     setMobileChatOpen(true);
   }, []);
+
+  const handleOpenMessage = useCallback((target: JumpTarget) => {
+    setActiveChatId(target.chatId);
+    setJump(target);
+    setMobileChatOpen(true);
+  }, []);
+
+  const handleJumpEnd = useCallback(() => setJump(null), []);
 
   const handleMessageSent = useCallback(
     (message: Message) => {
@@ -160,6 +172,7 @@ function WorkspaceInner() {
         return sortChats([result.chat, ...without]);
       });
       setActiveChatId(result.chat.id);
+      setJump(null);
       setPanel("chats");
       setMobileChatOpen(true);
     } catch (error) {
@@ -265,6 +278,13 @@ function WorkspaceInner() {
                 onSelect={handleSelectChat}
               />
             )}
+            {panel === "chats" && normalizedSearch && (
+              <SearchResults
+                query={search.trim()}
+                currentUserId={user.id}
+                onOpen={handleOpenMessage}
+              />
+            )}
 
             {panel === "users" &&
               filteredUsers.map((item) => (
@@ -304,6 +324,8 @@ function WorkspaceInner() {
               usersMap={usersMap}
               onBack={() => setMobileChatOpen(false)}
               onMessageSent={handleMessageSent}
+              jump={jump?.chatId === activeChat.id ? jump : null}
+              onJumpEnd={handleJumpEnd}
             />
           ) : (
             <div className="grid h-full place-items-center bg-paper">

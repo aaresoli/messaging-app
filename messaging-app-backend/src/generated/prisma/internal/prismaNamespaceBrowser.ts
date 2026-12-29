@@ -54,7 +54,8 @@ export const ModelName = {
   User: 'User',
   Chat: 'Chat',
   ChatMember: 'ChatMember',
-  Message: 'Message'
+  Message: 'Message',
+  MessageReaction: 'MessageReaction'
 } as const
 
 export type ModelName = (typeof ModelName)[keyof typeof ModelName]
@@ -136,10 +137,25 @@ export const MessageScalarFieldEnum = {
   mediaMimeType: 'mediaMimeType',
   mediaSize: 'mediaSize',
   legacyReceiverId: 'legacyReceiverId',
-  legacyRead: 'legacyRead'
+  legacyRead: 'legacyRead',
+  replyToId: 'replyToId',
+  editedAt: 'editedAt',
+  deletedAt: 'deletedAt',
+  revision: 'revision'
 } as const
 
 export type MessageScalarFieldEnum = (typeof MessageScalarFieldEnum)[keyof typeof MessageScalarFieldEnum]
+
+
+export const MessageReactionScalarFieldEnum = {
+  id: 'id',
+  messageId: 'messageId',
+  userId: 'userId',
+  emoji: 'emoji',
+  createdAt: 'createdAt'
+} as const
+
+export type MessageReactionScalarFieldEnum = (typeof MessageReactionScalarFieldEnum)[keyof typeof MessageReactionScalarFieldEnum]
 
 
 export const SortOrder = {

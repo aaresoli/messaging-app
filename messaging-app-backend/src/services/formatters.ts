@@ -1,3 +1,5 @@
+import { messageExt, type MessageExtSource } from "./messageExt.js";
+
 export type UserLike = {
   id: string;
   firstName: string;
@@ -27,7 +29,7 @@ export type MessageLike = {
   mediaSize?: number | null;
   sender?: UserLike | null;
   ext?: Ext | null;
-};
+} & MessageExtSource;
 
 export const formatUser = (user: UserLike) => ({
   id: user.id,
@@ -124,7 +126,9 @@ export const formatMessage = (
   if (options.includeSender && message.sender) {
     out.sender = formatSenderSummary(message.sender);
   }
-  if (message.ext && Object.keys(message.ext).length > 0) out.ext = message.ext;
+  // Raw SQL builds `ext` itself. A Prisma row has the columns instead.
+  const ext = message.ext ?? messageExt(message);
+  if (ext && Object.keys(ext).length > 0) out.ext = ext;
   return out;
 };
 

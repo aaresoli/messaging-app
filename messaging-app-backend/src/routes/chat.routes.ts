@@ -16,7 +16,13 @@ import {
   startDirectChat,
   startGroupChat,
 } from "../services/chat.service.js";
-import { emitChatEvent, emitChatRead, emitMessageCreated } from "../realtime/socket.js";
+import { getMessageWindow, messageWindowSchema } from "../services/messageWindow.service.js";
+import {
+  emitChatEvent,
+  emitChatRead,
+  emitMessageCreated,
+  emitMessageExtras,
+} from "../realtime/socket.js";
 import { encodeWireChats, encodeWireMessages, wantsWireV2, wantsWireV3 } from "../wire/httpWire.js";
 import { encodeWire3Chats, encodeWire3MessageAck, encodeWire3Messages } from "../wire/httpWire3.js";
 
@@ -54,6 +60,10 @@ chatRouter.post("/chats/group", async (req, res) => {
 
 chatRouter.get("/chats/:chatId/messages", async (req, res) => {
   const user = getCurrentUser(req);
+  if (req.query.around !== undefined || req.query.after !== undefined) {
+    const window = messageWindowSchema.parse(req.query);
+    return res.json(await getMessageWindow(user.id, String(req.params.chatId), window));
+  }
   const query = messagesQuerySchema.parse(req.query);
   const chatId = String(req.params.chatId);
   const omitSenders = req.query.senders === "0" || req.query.omitSenders === "1";
@@ -79,9 +89,11 @@ chatRouter.post(
       content: input.content,
       type: input.type,
       clientMessageId: input.clientMessageId,
+      replyToId: input.replyToId,
       file: req.file,
     });
     if (created) emitMessageCreated(message, memberIds);
+    emitMessageExtras(message, created ? memberIds : [user.id]);
     if (wantsWireV3(req.headers)) {
       res.status(201);
       return sendWire3(req, res, encodeWire3MessageAck(message));
