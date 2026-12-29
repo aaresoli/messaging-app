@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import multer from "multer";
 import { ZodError } from "zod";
 import { logger } from "./config/logger.js";
 
@@ -31,6 +32,20 @@ export const errorHandler = (err: unknown, _req: Request, res: Response, _next: 
 
   if (err instanceof AppError) {
     return res.status(err.statusCode).json({ message: err.message, code: err.code });
+  }
+
+  if (err instanceof multer.MulterError) {
+    const tooLarge = err.code === "LIMIT_FILE_SIZE";
+    return res.status(tooLarge ? 413 : 400).json({
+      message: tooLarge ? "The file is too large" : "Invalid upload",
+      code: tooLarge ? "FILE_TOO_LARGE" : "INVALID_UPLOAD"
+    });
+  }
+
+  // A body that cannot be read (broken JSON, too large) is the sender's mistake, not a server error.
+  const status = (err as { expose?: boolean; status?: number } | null)?.status;
+  if ((err as { expose?: boolean } | null)?.expose === true && status && status >= 400 && status < 500) {
+    return res.status(status).json({ message: "Invalid request body", code: "INVALID_BODY" });
   }
 
   logger.error({ err }, "Unhandled request error");
