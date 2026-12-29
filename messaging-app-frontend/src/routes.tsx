@@ -1,4 +1,5 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { AppLoading } from "./components/AppLoading";
 import { useAuth } from "./contexts/AuthProvider";
 import { Navigate, usePathname } from "./lib/router";
 
@@ -33,7 +34,7 @@ function makePreloadable<T>(loader: Loader<T>) {
       };
     }, [Comp]);
 
-    if (!Comp) return null;
+    if (!Comp) return <AppLoading />;
     const Loaded = Comp as ComponentType<Record<string, unknown>>;
     return <Loaded {...(props as Record<string, unknown>)} />;
   }
@@ -52,14 +53,14 @@ const Workspace = workspaceModule.Component;
 
 const Protected = ({ children }: { children: ReactNode }) => {
   const { user, loading } = useAuth();
-  if (loading) return null;
+  if (loading) return <AppLoading />;
   if (!user) return <Navigate to="/login" replace />;
   return <>{children}</>;
 };
 
 const Public = ({ children }: { children: ReactNode }) => {
   const { user, loading } = useAuth();
-  if (loading) return null;
+  if (loading) return <AppLoading />;
   if (user) return <Navigate to="/chats" replace />;
   return <>{children}</>;
 };

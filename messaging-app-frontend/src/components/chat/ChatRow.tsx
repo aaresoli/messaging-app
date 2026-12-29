@@ -24,6 +24,7 @@ export const ChatRow = memo(function ChatRow({
   return (
     <button
       onClick={() => onSelect(chat.id)}
+      aria-current={active ? "true" : undefined}
       className={`flex w-full items-center gap-3 border-b border-line/70 px-4 py-3 text-left transition hover:bg-paper${active ? " bg-fern-soft" : ""}`}
     >
       {chat.isGroup ? (
@@ -45,6 +46,7 @@ export const ChatRow = memo(function ChatRow({
       {chat.unreadCount > 0 && (
         <span className="grid h-6 min-w-6 place-items-center rounded-full bg-coral px-2 text-xs font-bold text-white">
           {chat.unreadCount}
+          <span className="sr-only"> unread</span>
         </span>
       )}
     </button>

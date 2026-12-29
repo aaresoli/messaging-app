@@ -1,17 +1,65 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/*
+ * A name can hold a different value as text than as a fill. "ink" text turns light in the dark theme, while
+ * an "ink" fill stays dark, so "bg-ink text-panel" and "bg-fern text-white" read correctly in both.
+ */
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", serif;
   --color-ink: #15171a;
-  --color-muted: #6b717a;
+  --color-muted: #5c626b;
   --color-paper: #f7f3ec;
   --color-panel: #fffaf2;
   --color-line: #ded7cc;
   --color-fern: #2f6f5e;
   --color-fern-soft: #d7eadf;
-  --color-coral: #db6544;
+  --color-coral: #b8462a;
   --color-skyline: #27476e;
+
+  --background-color-ink: #15171a;
+  --text-color-panel: #fffaf2;
+  --text-color-fern: #2a6555;
+  --text-color-coral: #a63d22;
+
+  /* The main button on a screen: ink on paper, and paper on ink in the dark theme. */
+  --color-action: #15171a;
+  --color-action-hover: #27476e;
+  --color-on-action: #fffaf2;
+
+  --animate-appear: appear 160ms ease-out both;
+  --animate-appear-late: appear 300ms ease-out 400ms both;
+
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
+:root[data-theme="dark"] {
+  --color-ink: #f1ebe0;
+  --color-muted: #aca598;
+  --color-paper: #141311;
+  --color-panel: #1e1c19;
+  --color-line: #3a3631;
+  --color-fern: #337765;
+  --color-fern-soft: #24382f;
+  --color-skyline: #355a87;
+
+  --background-color-ink: #0d0c0b;
+  --text-color-fern: #86cbb5;
+  --text-color-coral: #f39a7e;
+
+  --color-action: #f1ebe0;
+  --color-action-hover: #ffffff;
+  --color-on-action: #15171a;
+}
+
+:root {
+  accent-color: var(--color-fern);
 }
 
 html,
@@ -39,9 +87,94 @@ button:disabled {
 
 ::selection {
   background: var(--color-fern-soft);
+  color: var(--color-ink);
+}
+
+::placeholder {
+  color: var(--color-muted);
+  opacity: 1;
+}
+
+:focus-visible {
+  outline: 2px solid var(--text-color-fern);
+  outline-offset: 2px;
+}
+
+/* Fern on a dark or fern background would not show. */
+.bg-ink :focus-visible,
+.bg-fern :focus-visible {
+  outline-color: #fffaf2;
+}
+
+/* A box drawn around an input shows the focus for it. */
+.field:focus-within {
+  outline: 2px solid var(--text-color-fern);
+  outline-offset: -1px;
+}
+
+.field input:focus-visible,
+.field textarea:focus-visible {
+  outline: none;
+}
+
+/* Full-width rows sit in a scrolling box that would cut off an outer outline. */
+.row-list button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The time under your own message: 70% white on fern is too faint to read. */
+.bg-fern .text-white\/70 {
+  color: rgb(255 255 255 / 0.92);
+}
+
+/* A message that follows another from the same person keeps the space for the picture, but not the picture. */
+[data-continued] [data-avatar] {
+  visibility: hidden;
+}
+
+/* The hidden copy of the text sets the height, so the box grows with what is typed. */
+.grow-text {
+  display: grid;
+}
+
+.grow-text::after {
+  content: attr(data-value) " ";
+  visibility: hidden;
+  overflow: hidden;
+}
+
+.grow-text > textarea,
+.grow-text::after {
+  grid-area: 1 / 1;
+  min-width: 0;
+  max-height: 10rem;
+  padding: 0.625rem 1rem;
+  line-height: 1.5rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+dialog::backdrop {
+  background: rgb(13 12 11 / 0.5);
 }
 
 .scrollbar-soft {
   scrollbar-color: #b9b1a5 transparent;
   scrollbar-width: thin;
+}
+
+[data-theme="dark"] .scrollbar-soft {
+  scrollbar-color: #57524a transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after,
+  ::backdrop {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

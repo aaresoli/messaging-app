@@ -3,11 +3,15 @@ import { useChatReadMap, useSocketActions } from "../../contexts/SocketProvider"
 import { apiFetch } from "../../lib/api";
 import { mergeNewestPage, messagesInOrder } from "../../lib/messagePages";
 import { useInfiniteQuery, useQueryClient } from "../../lib/query";
+import { continuesGroup } from "../../lib/days";
 import { useVirtualizer } from "../../lib/virtual";
 import type { Chat, Message, MessagesPage, User, UsersMap } from "../../types";
 import { ChatHeader } from "./ChatHeader";
 import { MessageBubble } from "./MessageBubble";
 import { MessageComposer } from "./MessageComposer";
+import { MessageGroupHead } from "./MessageGroupHead";
+import { MessageRow } from "./MessageRow";
+import { MessagesPlaceholder } from "../Placeholders";
 
 export function ChatPane({
   chat,
@@ -175,11 +179,23 @@ export function ChatPane({
             Load older
           </button>
         )}
+        {messages.length === 0 && (
+          <MessagesPlaceholder
+            chatName={chat.name}
+            isGroup={chat.isGroup}
+            loading={messagesQuery.isLoading}
+            failed={messagesQuery.isError}
+            onRetry={() =>
+              void queryClient.invalidateQueries({ queryKey: ["messages", chat.id] })
+            }
+          />
+        )}
         <div
           style={{ height: virtualizer.getTotalSize(), position: "relative" }}
         >
           {rows.map((row) => {
             const message = messages[row.index];
+            const previous = messages[row.index - 1];
             const mine = message.senderId === currentUser.id;
             const sender =
               message.sender ?? usersMap[message.senderId] ?? undefined;
@@ -191,22 +207,29 @@ export function ChatPane({
                 : undefined;
 
             return (
-              <div
+              <MessageRow
                 key={row.key}
-                data-index={row.index}
-                ref={virtualizer.measureElement}
-                className={`absolute left-0 top-0 flex w-full gap-2 py-1 ${
-                  mine ? "justify-end" : "justify-start"
-                }`}
-                style={{ transform: `translateY(${row.start}px)` }}
+                index={row.index}
+                start={row.start}
+                measure={virtualizer.measureElement}
               >
-                <MessageBubble
+                <MessageGroupHead
                   message={message}
-                  sender={sender}
-                  mine={mine}
-                  readAt={readAt}
+                  previous={previous}
+                  sender={chat.isGroup && !mine ? sender : undefined}
                 />
-              </div>
+                <div
+                  data-continued={continuesGroup(previous, message) || undefined}
+                  className={`flex w-full gap-2 ${mine ? "justify-end" : "justify-start"}`}
+                >
+                  <MessageBubble
+                    message={message}
+                    sender={sender}
+                    mine={mine}
+                    readAt={readAt}
+                  />
+                </div>
+              </MessageRow>
             );
           })}
         </div>
