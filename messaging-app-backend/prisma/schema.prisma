@@ -79,6 +79,7 @@ model Message {
   @@unique([senderId, clientMessageId])
   @@index([chatId, createdAt, id])
   @@index([senderId])
+  @@index([content(ops: raw("gin_trgm_ops"))], map: "Message_content_trgm_idx", type: Gin)
 }
 
 enum ChatMemberRole {
