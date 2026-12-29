@@ -1,7 +1,6 @@
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
-import rateLimit, { type RateLimitExceededEventHandler } from "express-rate-limit";
 import helmet from "helmet";
 import { ensureCsrfCookie, csrfProtection } from "./auth/csrf.js";
 import { allowedOrigins, env } from "./config/env.js";
@@ -9,6 +8,11 @@ import { logger } from "./config/logger.js";
 import { prisma } from "./db/prisma.js";
 import { errorHandler, notFoundHandler } from "./errors.js";
 import { compressJsonMiddleware } from "./middleware/compress.js";
+import {
+  createLoginLimiter,
+  createRegisterLimiter,
+  createRequestLimiter,
+} from "./middleware/rateLimit.js";
 import { authRouter } from "./routes/auth.routes.js";
 import { chatRouter } from "./routes/chat.routes.js";
 import { groupRouter } from "./routes/group.routes.js";
@@ -23,18 +27,28 @@ export const createApp = () => {
   app.set("etag", false);
   app.use(
     helmet({
-      contentSecurityPolicy: false,
+      // On. If a browser ever shows a response as a page, it can load and run nothing, nor be framed.
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: { "default-src": ["'none'"], "frame-ancestors": ["'none'"] },
+      },
+      // On. Other sites cannot pull answers in as images or scripts. The app itself uses CORS.
+      crossOriginResourcePolicy: { policy: "same-origin" },
+      // On in production. Browsers never fall back to plain HTTP.
+      strictTransportSecurity: env.NODE_ENV === "production" ? undefined : false,
+      // On. Browsers must not guess another content type, which could turn JSON into a script.
+      xContentTypeOptions: true,
+      // Off: frame-ancestors above already covers it.
+      xFrameOptions: false,
+      // Off: these only affect a page that opens windows, follows links or loads other sites.
+      crossOriginOpenerPolicy: false,
+      originAgentCluster: false,
+      referrerPolicy: false,
       xDnsPrefetchControl: false,
+      // Off: only for Internet Explorer, Flash and browser filters that no longer exist.
       xDownloadOptions: false,
       xPermittedCrossDomainPolicies: false,
-      originAgentCluster: false,
-      crossOriginOpenerPolicy: false,
-      crossOriginResourcePolicy: false,
-      referrerPolicy: false,
-      xFrameOptions: false,
       xXssProtection: false,
-      strictTransportSecurity: env.NODE_ENV === "production" ? undefined : false,
-      xContentTypeOptions: true,
     }),
   );
   app.use(
@@ -73,36 +87,7 @@ export const createApp = () => {
     });
   }
 
-  const rateLimitHandler: RateLimitExceededEventHandler = (
-    _req,
-    res,
-    _next,
-    options,
-  ) => {
-    res.setHeader("Retry-After", String(Math.ceil(options.windowMs / 1000)));
-    res.status(options.statusCode).send(options.message);
-  };
-
-  app.use(
-    rateLimit({
-      windowMs: 15 * 60 * 1000,
-      limit: env.NODE_ENV === "test" ? 1000 : 300,
-      standardHeaders: false,
-      legacyHeaders: false,
-      handler: rateLimitHandler,
-    }),
-  );
-  const authLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: env.NODE_ENV === "test" ? 1000 : 20,
-    standardHeaders: false,
-    legacyHeaders: false,
-    message: {
-      message: "Too many authentication attempts, please try again later",
-      code: "AUTH_RATE_LIMITED",
-    },
-    handler: rateLimitHandler,
-  });
+  app.use(createRequestLimiter());
   app.use(ensureCsrfCookie);
   app.use(csrfProtection);
 
@@ -118,9 +103,8 @@ export const createApp = () => {
     }
   });
 
-  app.use("/api/auth/login", authLimiter);
-  app.use("/api/auth/register", authLimiter);
-  app.use("/api/auth/refresh", authLimiter);
+  app.use("/api/auth/login", createLoginLimiter());
+  app.use("/api/auth/register", createRegisterLimiter());
   app.use("/api/auth", authRouter);
   app.use("/api", searchRouter);
   app.use("/api", chatRouter);

@@ -10,7 +10,7 @@ import { useSocketActions } from "../../contexts/SocketProvider";
 import { apiFetch } from "../../lib/api";
 import { loadDraft, saveDraft } from "../../lib/drafts";
 import { useFileDrop, usePreviewUrl } from "../../lib/imageInput";
-import { imageProblem, pastedFiles } from "../../lib/images";
+import { IMAGE_TYPES, imageProblem, pastedFiles } from "../../lib/images";
 import { upsertMessage, type MessagesInfiniteData } from "../../lib/messagePages";
 import { editMessage, toReplyPreview, type ComposerTarget } from "../../lib/messageActions";
 import { createOptimisticMessage } from "../../lib/messages";
@@ -386,7 +386,7 @@ export function MessageComposer({
           ref={fileRef}
           hidden
           type="file"
-          accept="image/*"
+          accept={IMAGE_TYPES}
           onChange={(event) => {
             attachFiles(Array.from(event.target.files ?? []));
             // Lets the same file be picked again after it is removed or sent.

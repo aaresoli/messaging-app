@@ -1,15 +1,19 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import { CSRF_COOKIE, isValidCsrfToken, setCsrfCookie } from "../auth/csrf.js";
 import {
   ACCESS_COOKIE,
+  ACCESS_TTL_SEC,
   REFRESH_COOKIE,
   clearAuthCookies,
   setAuthCookies,
   verifyAccessToken,
   verifyRefreshToken,
+  type AuthUser,
+  type Session,
 } from "../auth/tokens.js";
 import { requireAuth } from "../middleware/auth.js";
 import { sendWire3 } from "../middleware/compress.js";
+import { closeSessionSockets, renewSessionSockets } from "../realtime/sessionSockets.js";
 import { loginSchema, registerSchema } from "../schemas.js";
 import { getUserById, loginUser, registerUser } from "../services/auth.service.js";
 import { getBootstrapChatsAndMessages } from "../services/chat.service.js";
@@ -17,6 +21,32 @@ import { encodeWireBootstrap, wantsWireV2, wantsWireV3 } from "../wire/httpWire.
 import { encodeWire3Bootstrap } from "../wire/httpWire3.js";
 
 export const authRouter = Router();
+
+/** The session of the browser that sent this request, from whichever cookie is still valid. */
+const readSessionId = (req: Request) => {
+  for (const [token, verify] of [
+    [req.cookies?.[ACCESS_COOKIE], verifyAccessToken],
+    [req.cookies?.[REFRESH_COOKIE], verifyRefreshToken],
+  ] as const) {
+    try {
+      if (token) return verify(token).sessionId;
+    } catch {
+      // Expired or invalid: try the other one.
+    }
+  }
+  return undefined;
+};
+
+const startSession = (req: Request, res: Response, user: AuthUser) => {
+  // Signing in again replaces this browser's cookies, so its older sockets have to go too.
+  closeSessionSockets(readSessionId(req));
+  setAuthCookies(res, user);
+};
+
+const renewSession = (res: Response, user: AuthUser, sessionId: string | undefined) => {
+  setAuthCookies(res, user, sessionId);
+  renewSessionSockets(sessionId, Date.now() + ACCESS_TTL_SEC * 1000);
+};
 
 authRouter.get("/csrf", (_req, res) => {
   const csrfToken = setCsrfCookie(res);
@@ -26,14 +56,14 @@ authRouter.get("/csrf", (_req, res) => {
 authRouter.post("/register", async (req, res) => {
   const input = registerSchema.parse(req.body);
   const user = await registerUser(input);
-  setAuthCookies(res, user);
+  startSession(req, res, user);
   res.status(201).json({ user });
 });
 
 authRouter.post("/login", async (req, res) => {
   const input = loginSchema.parse(req.body);
   const user = await loginUser(input.email, input.password);
-  setAuthCookies(res, user);
+  startSession(req, res, user);
   res.json({ user });
 });
 
@@ -43,11 +73,12 @@ authRouter.post("/refresh", async (req, res) => {
 
   const payload = verifyRefreshToken(token);
   const user = await getUserById(payload.id);
-  setAuthCookies(res, user);
+  renewSession(res, user, payload.sessionId);
   res.json({ user });
 });
 
-authRouter.post("/logout", (_req, res) => {
+authRouter.post("/logout", (req, res) => {
+  closeSessionSockets(readSessionId(req));
   clearAuthCookies(res);
   res.status(204).send();
 });
@@ -67,7 +98,7 @@ authRouter.get("/bootstrap", async (req, res) => {
     ? existingCsrf!
     : setCsrfCookie(res);
 
-  let authUser: { id: string; email: string } | null = null;
+  let authUser: Session | null = null;
   let refreshed = false;
 
   const accessToken = req.cookies?.[ACCESS_COOKIE];
@@ -113,7 +144,7 @@ authRouter.get("/bootstrap", async (req, res) => {
     ]);
 
     if (refreshed) {
-      setAuthCookies(res, user);
+      renewSession(res, user, authUser.sessionId);
     }
 
     const payload = {

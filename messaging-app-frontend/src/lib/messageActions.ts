@@ -20,6 +20,17 @@ export const canAct = (message: Message) => isStored(message) && !message.ext?.d
 export const canEdit = (message: Message, userId: string) =>
   canAct(message) && message.senderId === userId && message.type === "TEXT";
 
+/**
+ * What pressing Up edits: the user's newest text. While that one is still being sent there is
+ * nothing to edit yet, and the one before it is not what was meant.
+ */
+export const newestEditable = (messages: Message[], userId: string): Message | undefined => {
+  const newest = [...messages]
+    .reverse()
+    .find((item) => item.senderId === userId && item.type === "TEXT" && !item.ext?.deleted);
+  return newest && canEdit(newest, userId) ? newest : undefined;
+};
+
 export const toReplyPreview = (message: Message): NonNullable<MessageExt["replyTo"]> => ({
   id: message.id,
   senderId: message.senderId,

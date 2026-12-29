@@ -2,7 +2,7 @@ import { useId, useRef, useState } from "react";
 import { Camera, Check } from "./Icons";
 import { Avatar } from "./Avatar";
 import { apiFetch } from "../lib/api";
-import { imageProblem } from "../lib/images";
+import { IMAGE_TYPES, imageProblem } from "../lib/images";
 import {
   notificationsOn,
   notificationsSupported,
@@ -179,7 +179,7 @@ export default function ProfilePanel({
           ref={fileRef}
           hidden
           type="file"
-          accept="image/*"
+          accept={IMAGE_TYPES}
           onChange={(event) => {
             void uploadAvatar(event.target.files?.[0]);
             // Lets the same file be picked again after an error.

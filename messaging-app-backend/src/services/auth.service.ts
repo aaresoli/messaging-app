@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type pg from "pg";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../errors.js";
@@ -6,6 +7,9 @@ import { userProfileCache } from "./cache.js";
 import { formatUser, type UserLike } from "./formatters.js";
 
 const getPool = () => (prisma as unknown as { $pool?: pg.Pool }).$pool;
+
+// An unknown email is checked against this, so that it takes as long to refuse as a wrong password.
+const decoyHash = hashPassword(crypto.randomUUID());
 
 const userCols = `id, "firstName", "lastName", email, avatar, about, "isOnline", "lastSeen"`;
 
@@ -62,7 +66,11 @@ export const loginUser = async (email: string, password: string) => {
       passwordAlgorithm: true,
     },
   });
-  if (!user) throw new AppError(401, "Invalid email or password", "INVALID_CREDENTIALS");
+  if (!user) {
+    const decoy = await decoyHash;
+    await verifyPassword(password, decoy.hash, decoy.algorithm);
+    throw new AppError(401, "Invalid email or password", "INVALID_CREDENTIALS");
+  }
 
   const isValid = await verifyPassword(password, user.passwordHash, user.passwordAlgorithm);
   if (!isValid) throw new AppError(401, "Invalid email or password", "INVALID_CREDENTIALS");
@@ -92,6 +100,7 @@ export const loginUser = async (email: string, password: string) => {
   return formatUser(profile);
 };
 
+/** The account behind a signed-in session. One that no longer exists counts as signed out. */
 export const getUserById = async (id: string) => {
   const cached = userProfileCache.get(id);
   if (cached) return formatUser(cached);
@@ -108,7 +117,7 @@ export const getUserById = async (id: string) => {
     user = await prisma.user.findUnique({ where: { id } });
   }
 
-  if (!user) throw new AppError(404, "User not found", "USER_NOT_FOUND");
+  if (!user) throw new AppError(401, "Invalid or expired session", "INVALID_TOKEN");
   userProfileCache.set(id, {
     id: user.id,
     firstName: user.firstName,

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Chat, Message } from "../types";
 import { applyChatEvent } from "./chatEvents";
 import { previewText } from "./chats";
-import { applyMessageChange, canAct, canEdit, toReplyPreview } from "./messageActions";
+import { applyMessageChange, canAct, canEdit, newestEditable, toReplyPreview } from "./messageActions";
 import { mergeNewestPage, messagesInOrder, upsertMessage, type MessagesInfiniteData } from "./messagePages";
 import { QueryClient } from "./query";
 
@@ -86,4 +86,11 @@ it("only stored messages have actions, and only your own text can be edited", ()
 
 it("a reply preview never holds an image address", () => {
   expect(toReplyPreview(message("m1", { type: "IMAGE", content: "https://img" })).content).toBe("");
+});
+
+it("edits the newest message with Up, never an older one while that is being sent", () => {
+  const sent = [message("m1"), message("m2"), message("m3", { ext: { deleted: true } })];
+  expect(newestEditable(sent, "u")?.id).toBe("m2");
+  expect(newestEditable([...sent, message("m4", { status: "SENDING" })], "u")).toBeUndefined();
+  expect(newestEditable([...sent, message("m4", { senderId: "someone" })], "u")?.id).toBe("m2");
 });

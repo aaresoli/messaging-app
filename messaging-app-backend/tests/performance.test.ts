@@ -286,13 +286,15 @@ describe("performance infrastructure", () => {
         headers: { "x-wire": "3", origin: "http://localhost:5173" },
       });
       expect(bootRes.status).toBe(200);
-      expect(bootRes.headers.get("content-security-policy")).toBeNull();
+      expect(bootRes.headers.get("content-security-policy")).toBe(
+        "default-src 'none';frame-ancestors 'none'",
+      );
       expect(bootRes.headers.get("x-dns-prefetch-control")).toBeNull();
       expect(bootRes.headers.get("x-download-options")).toBeNull();
       expect(bootRes.headers.get("x-permitted-cross-domain-policies")).toBeNull();
       expect(bootRes.headers.get("origin-agent-cluster")).toBeNull();
       expect(bootRes.headers.get("cross-origin-opener-policy")).toBeNull();
-      expect(bootRes.headers.get("cross-origin-resource-policy")).toBeNull();
+      expect(bootRes.headers.get("cross-origin-resource-policy")).toBe("same-origin");
       expect(bootRes.headers.get("referrer-policy")).toBeNull();
       expect(bootRes.headers.get("x-frame-options")).toBeNull();
       expect(bootRes.headers.get("x-xss-protection")).toBeNull();

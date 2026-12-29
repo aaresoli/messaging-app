@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from "node:http";
 import { parse as parseCookie } from "cookie";
 import { Server, type Socket } from "socket.io";
-import { ACCESS_COOKIE, verifyAccessToken } from "../auth/tokens.js";
+import { ACCESS_COOKIE, verifyAccessToken, type Session } from "../auth/tokens.js";
 import { allowedOrigins } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import { pool, prisma } from "../db/prisma.js";
@@ -20,6 +20,8 @@ import {
   tagW3Ack,
   tagW3Event,
 } from "./binaryParser.js";
+import { trackSessionSocket } from "./sessionSockets.js";
+import { clearSocketLimits, exceededSocketLimit, type LimitedAction } from "./socketLimits.js";
 import {
   WIRE_BINARY_VERSION,
   WIRE_EVENT,
@@ -92,6 +94,20 @@ const sendWireAck = (
 // The client decides what the last argument is, so it may not be a callback.
 const reply = (ack: unknown, payload: unknown) => {
   if (typeof ack === "function") ack(payload);
+};
+
+const refuseOverLimit = (socket: Socket, action: LimitedAction, ack: unknown) => {
+  // Nobody waits for an answer to a typing event, so it is just dropped.
+  if (action === "typing" || typeof ack !== "function") return;
+  const message = "You're going too fast. Wait a moment and try again.";
+  if (!isWireCompactSocket(socket)) return reply(ack, { ok: false, message });
+  const subtype = { send: W3_ACK_SUBTYPE.MS, join: W3_ACK_SUBTYPE.CJ, read: W3_ACK_SUBTYPE.MR }[action];
+  sendWireAck(
+    socket,
+    ack as (res: unknown) => void,
+    subtype,
+    action === "read" ? [0] : [0, message],
+  );
 };
 
 const joinedChats = (socket: { data: SocketWireData }) => {
@@ -299,6 +315,7 @@ export const attachSocketServer = (server: HttpServer) => {
     for (const timer of offlineTimers.values()) clearTimeout(timer);
     offlineTimers.clear();
     onlineSocketCounts.clear();
+    clearSocketLimits();
   });
 
   io.use((socket, next) => {
@@ -314,7 +331,13 @@ export const attachSocketServer = (server: HttpServer) => {
   });
 
   io.on("connection", (socket) => {
-    const user = socket.data.user as { id: string; email: string };
+    const user = socket.data.user as Session;
+    trackSessionSocket(socket, user);
+    socket.use(([event, ...args], next) => {
+      const action = exceededSocketLimit(user.id, event);
+      if (action) refuseOverLimit(socket, action, args.at(-1));
+      else next();
+    });
     const authW = socket.handshake.auth?.w;
     const queryW = socket.handshake.query?.w;
     const wireVersion =
@@ -574,7 +597,8 @@ export const attachSocketServer = (server: HttpServer) => {
         const lastSeen = new Date();
         void persistPresence(user.id, false, lastSeen);
         void emitPresenceToPeers(user.id, false, lastSeen);
-      }, 1500);
+        // An expired sign-in is renewed before reconnecting, which takes longer than a page reload.
+      }, socket.data.signInExpired ? 10_000 : 1500);
       offlineTimers.set(user.id, timer);
     });
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useChatReadMap, useSocketActions } from "../../contexts/SocketProvider";
 import { apiFetch } from "../../lib/api";
 import {
-  canEdit,
+  newestEditable,
   deleteMessage,
   setReaction,
   type ComposerTarget,
@@ -255,7 +255,7 @@ export function ChatPane({
   const clearTarget = useCallback(() => setTarget(null), []);
 
   const editLast = () => {
-    const message = [...latestMessages].reverse().find((item) => canEdit(item, currentUser.id));
+    const message = newestEditable(latestMessages, currentUser.id);
     if (message) setTarget({ mode: "edit", message });
   };
 

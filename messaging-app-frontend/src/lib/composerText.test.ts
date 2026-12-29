@@ -68,6 +68,9 @@ describe("images", () => {
   it("accepts up to 5 MB and explains what is wrong otherwise", () => {
     expect(imageProblem(image(MAX_IMAGE_BYTES))).toBeNull();
     expect(imageProblem(image(MAX_IMAGE_BYTES + 1))).toContain("5.1 MB");
+    expect(imageProblem(new File(["x"], "drawing.svg", { type: "image/svg+xml" }))).toContain(
+      "Use a JPEG",
+    );
     expect(imageProblem(new File(["x"], "notes.pdf", { type: "application/pdf" }))).toContain(
       "not an image",
     );

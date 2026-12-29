@@ -204,7 +204,7 @@ describe.skipIf(!databaseUrl)("message actions on a real database", () => {
       });
       const form = new FormData();
       form.set("type", "IMAGE");
-      form.set("image", new Blob(["x"], { type: "image/png" }), "a.png");
+      form.set("image", new Blob([Buffer.from("89504e470d0a1a0a", "hex")], { type: "image/png" }), "a.png");
       const image = (await api(ann, "POST", `/chats/${chat}/messages`, form)).data.message;
       const text = await send(ann, { content: "SECRET text" });
       const ids = [image.id, text.id];
