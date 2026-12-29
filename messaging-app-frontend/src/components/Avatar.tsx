@@ -74,7 +74,8 @@ export const Avatar = memo(function Avatar({
 
   return (
     <span
-      className={`relative inline-flex shrink-0${stacked ? " -ml-3 first:ml-0" : ""}`}
+      data-avatar
+      className={`relative inline-flex h-fit shrink-0${stacked ? " -ml-3 first:ml-0" : ""}`}
     >
       {user?.avatar ? (
         <img
@@ -84,11 +85,11 @@ export const Avatar = memo(function Avatar({
           height={px}
           loading="lazy"
           decoding="async"
-          className={`${dimensions} rounded-full border border-white/80 object-cover`}
+          className={`${dimensions} rounded-full border border-panel object-cover`}
         />
       ) : (
         <span
-          className={`${dimensions} grid place-items-center rounded-full border border-white/80 bg-skyline text-sm font-semibold text-white`}
+          className={`${dimensions} grid place-items-center rounded-full border border-panel bg-skyline text-sm font-semibold text-white`}
         >
           {initials}
         </span>

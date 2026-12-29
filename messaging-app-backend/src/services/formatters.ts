@@ -1,3 +1,5 @@
+import { messageExt, type MessageExtSource } from "./messageExt.js";
+
 export type UserLike = {
   id: string;
   firstName: string;
@@ -27,7 +29,7 @@ export type MessageLike = {
   mediaSize?: number | null;
   sender?: UserLike | null;
   ext?: Ext | null;
-};
+} & MessageExtSource;
 
 export const formatUser = (user: UserLike) => ({
   id: user.id,
@@ -124,7 +126,9 @@ export const formatMessage = (
   if (options.includeSender && message.sender) {
     out.sender = formatSenderSummary(message.sender);
   }
-  if (message.ext && Object.keys(message.ext).length > 0) out.ext = message.ext;
+  // Raw SQL builds `ext` itself. A Prisma row has the columns instead.
+  const ext = message.ext ?? messageExt(message);
+  if (ext && Object.keys(ext).length > 0) out.ext = ext;
   return out;
 };
 
@@ -138,6 +142,18 @@ export const computeChatName = (
   if (others.length === 1) return `${others[0].firstName} ${others[0].lastName}`;
   return others.map((m) => m.firstName).join(", ") || "Saved chat";
 };
+
+export type ChatSettings = { pinned?: boolean; muted?: boolean; archived?: boolean };
+
+/** One person's own settings for a chat, with the ones that are off left out. */
+export const chatSettingsExt = (settings: ChatSettings | null | undefined): Ext => ({
+  ...(settings?.pinned ? { pinned: true } : {}),
+  ...(settings?.muted ? { muted: true } : {}),
+  ...(settings?.archived ? { archived: true } : {}),
+});
+
+/** Adds `ext` to a chat only when there is something in it. */
+export const withExt = (ext: Ext): { ext?: Ext } => (Object.keys(ext).length > 0 ? { ext } : {});
 
 export const formatChat = (chat: any, currentUserId: string) => {
   const memberUsers: UserLike[] =
@@ -166,6 +182,7 @@ export const formatChat = (chat: any, currentUserId: string) => {
             includeSender: false,
           })
         : null,
+      ...withExt(chatSettingsExt(currentMembership)),
     },
     users,
   };

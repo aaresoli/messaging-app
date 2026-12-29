@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { apiFetch, clearApiCache, consumeBootstrap } from "../lib/api";
+import { clearDrafts } from "../lib/drafts";
 import type { User } from "../types";
 
 type AuthContextValue = {
@@ -44,7 +45,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         const boot = await consumeBootstrap();
         if (cancelled) return;
         if (boot.authenticated) {
-          queryClient.setQueryData(["usersMap"], boot.users);
+          // Someone who has left a group is only among the senders of its messages.
+          queryClient.setQueryData(["usersMap"], {
+            ...boot.activeMessages?.senders,
+            ...boot.users,
+          });
           queryClient.setQueryData(["chats"], boot.chats);
           if (boot.activeChatId && boot.activeMessages) {
             queryClient.setQueryData(["messages", boot.activeChatId], {
@@ -94,6 +99,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const logout = useCallback(async () => {
     await apiFetch<void>("/api/auth/logout", { method: "POST" }).catch(() => undefined);
     clearApiCache();
+    clearDrafts();
     queryClient.clear();
     setUser(null);
   }, [queryClient]);

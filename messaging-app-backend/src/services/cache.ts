@@ -65,8 +65,24 @@ export const setCachedChatMembers = (chatId: string, memberIds: string[]) => {
   return entry;
 };
 
+// A read that started before a membership change can finish after it. These counters let it notice, so
+// it does not put a removed member back in the cache.
+let membershipClock = 0;
+const membershipChanges = new BoundedTtlCache<string, number>(5000, 60_000);
+
+/** Take this before reading members, and pass it to `cacheChatMembersSince`. */
+export const membershipTime = () => membershipClock;
+
+/** Caches what was read, unless the chat's members changed since. Returns false if they did. */
+export const cacheChatMembersSince = (since: number, chatId: string, memberIds: string[]) => {
+  if ((membershipChanges.get(chatId) ?? 0) > since) return false;
+  setCachedChatMembers(chatId, memberIds);
+  return true;
+};
+
 export const invalidateChatMembers = (chatId: string) => {
   chatMembersCache.delete(chatId);
+  membershipChanges.set(chatId, ++membershipClock);
 };
 
 export const invalidateUserProfile = (userId: string) => {

@@ -15,6 +15,9 @@ import {
 } from "./middleware/rateLimit.js";
 import { authRouter } from "./routes/auth.routes.js";
 import { chatRouter } from "./routes/chat.routes.js";
+import { groupRouter } from "./routes/group.routes.js";
+import { messageActionsRouter } from "./routes/messageActions.routes.js";
+import { searchRouter } from "./routes/search.routes.js";
 import { userRouter } from "./routes/user.routes.js";
 
 export const createApp = () => {
@@ -103,7 +106,10 @@ export const createApp = () => {
   app.use("/api/auth/login", createLoginLimiter());
   app.use("/api/auth/register", createRegisterLimiter());
   app.use("/api/auth", authRouter);
+  app.use("/api", searchRouter);
   app.use("/api", chatRouter);
+  app.use("/api", groupRouter);
+  app.use("/api", messageActionsRouter);
   app.use("/api", userRouter);
 
   app.use(notFoundHandler);
