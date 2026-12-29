@@ -18,6 +18,8 @@ import {
   type MessageLike,
   type UserLike,
 } from "./formatters.js";
+import { assertReplyTarget } from "./messageActions.service.js";
+import { messageExtInclude, messageExtSql } from "./messageExt.js";
 
 const publicUserSelect = {
   id: true,
@@ -31,6 +33,7 @@ const publicUserSelect = {
 };
 
 const messageInclude = {
+  ...messageExtInclude,
   sender: {
     select: publicUserSelect,
   },
@@ -145,7 +148,8 @@ export const listChats = async (userId: string) => {
              'createdAt', to_char(m.timestamp, ${TS_FMT}),
              'mediaUrl', m."mediaUrl",
              'mediaMimeType', m."mediaMimeType",
-             'mediaSize', m."mediaSize"
+             'mediaSize', m."mediaSize",
+             'ext', ${messageExtSql("m")}
            ) AS msg
            FROM "Message" m
            WHERE m."chatId" = c.id
@@ -268,7 +272,8 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
            'createdAt', to_char(m.timestamp, ${TS_FMT}),
            'mediaUrl', m."mediaUrl",
            'mediaMimeType', m."mediaMimeType",
-           'mediaSize', m."mediaSize"
+           'mediaSize', m."mediaSize",
+           'ext', ${messageExtSql("m")}
          ) AS msg
          FROM "Message" m
          WHERE m."chatId" = c.id
@@ -298,7 +303,8 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
          to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
          m."mediaUrl",
          m."mediaMimeType",
-         m."mediaSize"
+         m."mediaSize",
+         ${messageExtSql("m")} AS ext
        FROM "Message" m
        WHERE m."chatId" = (SELECT id FROM top_chat)
        ORDER BY m.timestamp DESC, m.id DESC
@@ -503,7 +509,8 @@ export const getMessages = async (
            to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
            m."mediaUrl",
            m."mediaMimeType",
-           m."mediaSize"
+           m."mediaSize",
+           ${messageExtSql("m")} AS ext
          FROM "Message" m
          WHERE m."chatId" = $1
          ORDER BY m.timestamp DESC, m.id DESC
@@ -522,7 +529,8 @@ export const getMessages = async (
            to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
            m."mediaUrl",
            m."mediaMimeType",
-           m."mediaSize"
+           m."mediaSize",
+           ${messageExtSql("m")} AS ext
          FROM "Message" m
          WHERE m."chatId" = $1
            AND (m.timestamp, m.id) < ($2::timestamp, $3)
@@ -542,7 +550,8 @@ export const getMessages = async (
            to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
            m."mediaUrl",
            m."mediaMimeType",
-           m."mediaSize"
+           m."mediaSize",
+           ${messageExtSql("m")} AS ext
          FROM "Message" m
          WHERE m."chatId" = $1
            AND (m.timestamp, m.id) < (SELECT timestamp, id FROM "Message" WHERE id = $2)
@@ -634,11 +643,16 @@ export const getMessages = async (
 // A client message ID marks retries of one message. If it belongs to a message in another chat,
 // or to different text, returning that message would leak it and drop the new one.
 const assertSameMessage = (
-  existing: { chatId?: string; type?: string; content?: string | null },
+  existing: MessageLike,
   chatId: string,
   input: { type: "TEXT" | "IMAGE"; content?: string },
 ) => {
-  const sameContent = input.type === "IMAGE" || existing.content === input.content;
+  // Once edited or deleted, the text that was first sent is gone, so there is nothing to compare.
+  const { ext } = formatMessage(existing);
+  const sameContent =
+    input.type === "IMAGE" ||
+    Boolean(ext?.edited || ext?.deleted) ||
+    existing.content === input.content;
   if (existing.chatId !== chatId || existing.type !== input.type || !sameContent) {
     throw new AppError(409, "This message ID is already in use", "MESSAGE_ID_IN_USE");
   }
@@ -654,6 +668,7 @@ export const sendMessageFast = async (
     content?: string;
     type: "TEXT" | "IMAGE";
     clientMessageId?: string;
+    replyToId?: string;
     file?: Express.Multer.File;
   },
 ) => {
@@ -671,6 +686,7 @@ export const sendMessageFast = async (
     if (!cachedMembers) {
       await assertChatMember(chatId, userId);
     }
+    if (input.replyToId) await assertReplyTarget(chatId, input.replyToId);
 
     let media: {
       url: string;
@@ -701,24 +717,27 @@ export const sendMessageFast = async (
          existing AS (
            SELECT m.id, m."chatId", m."senderId", m.content, m.type, m.status,
                   m."clientMessageId", to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
-                  m."mediaUrl", m."mediaMimeType", m."mediaSize"
+                  m."mediaUrl", m."mediaMimeType", m."mediaSize",
+                  ${messageExtSql("m")} AS ext
            FROM "Message" m
            WHERE $5::text IS NOT NULL AND m."senderId" = $2 AND m."clientMessageId" = $5
            LIMIT 1
          ),
          inserted AS (
-           INSERT INTO "Message" (
+           INSERT INTO "Message" AS m (
              id, "chatId", "senderId", content, type, status, "clientMessageId",
-             "mediaUrl", "mediaPublicId", "mediaMimeType", "mediaSize", timestamp, "updatedAt"
+             "mediaUrl", "mediaPublicId", "mediaMimeType", "mediaSize", timestamp, "updatedAt",
+             "replyToId"
            )
            SELECT
              gen_random_uuid()::text, $1, $2, $3, $4::"MessageType", 'SENT'::"MessageStatus", $5,
-             $6, $7, $8, $9, $10::timestamp, $10::timestamp
+             $6, $7, $8, $9, $10::timestamp, $10::timestamp, $11
            WHERE EXISTS (SELECT 1 FROM membership) AND NOT EXISTS (SELECT 1 FROM existing)
            RETURNING
              id, "chatId", "senderId", content, type, status, "clientMessageId",
              to_char(timestamp, ${TS_FMT}) AS "createdAt",
-             "mediaUrl", "mediaMimeType", "mediaSize"
+             "mediaUrl", "mediaMimeType", "mediaSize",
+             ${messageExtSql("m")} AS ext
          ),
          upd_chat AS (
            UPDATE "Chat" SET "lastMessageAt" = $10::timestamp, "updatedAt" = $10::timestamp
@@ -749,6 +768,7 @@ export const sendMessageFast = async (
           media?.mimeType ?? null,
           media?.size ?? null,
           nowIso,
+          input.replyToId ?? null,
         ],
       );
 
@@ -801,6 +821,7 @@ export const sendMessageFast = async (
 
   // Fallback Prisma path (used when pool is absent, e.g., unit tests mocking prisma)
   await assertChatMember(chatId, userId);
+  if (input.replyToId) await assertReplyTarget(chatId, input.replyToId);
 
   if (input.clientMessageId) {
     const existing = await prisma.message.findUnique({
@@ -860,6 +881,7 @@ export const sendMessageFast = async (
           type: input.type,
           status: "SENT",
           clientMessageId: input.clientMessageId,
+          replyToId: input.replyToId,
           mediaUrl: media?.url,
           mediaPublicId: media?.publicId,
           mediaMimeType: media?.mimeType,
@@ -920,6 +942,7 @@ export const sendMessage = async (
     content?: string;
     type: "TEXT" | "IMAGE";
     clientMessageId?: string;
+    replyToId?: string;
     file?: Express.Multer.File;
   },
 ) => {

@@ -29,5 +29,5 @@ export const uploadBuffer = async (file: Express.Multer.File, folder: string) =>
 
 export const destroyAsset = async (publicId: string) => {
   if (!env.CLOUDINARY_CLOUD_NAME || !env.CLOUDINARY_API_KEY || !env.CLOUDINARY_API_SECRET) return;
-  await cloudinary.uploader.destroy(publicId);
+  await cloudinary.uploader.destroy(publicId, { invalidate: true });
 };

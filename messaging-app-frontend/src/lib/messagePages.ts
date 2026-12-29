@@ -9,6 +9,18 @@ export type MessagesInfiniteData = {
 export const messagesInOrder = (data: MessagesInfiniteData | undefined): Message[] =>
   data ? [...data.pages].reverse().flatMap((page) => page.messages) : [];
 
+/**
+ * The copy to keep when two of the same message meet. The packed live events leave `ext` out, and a page
+ * that was already on its way may be older than a change that has since arrived.
+ */
+const newerCopy = (current: Message | undefined, incoming: Message): Message => {
+  if (!current?.ext) return incoming;
+  if (!incoming.ext) {
+    return current.ext.revision ? current : { ...incoming, ext: current.ext };
+  }
+  return (current.ext.revision ?? 0) > (incoming.ext.revision ?? 0) ? current : incoming;
+};
+
 /** Replaces the copy of a message that is already shown, or adds it as the newest. */
 export const upsertMessage = (
   data: MessagesInfiniteData | undefined,
@@ -25,7 +37,7 @@ export const upsertMessage = (
       ...data,
       pages: data.pages.map((page, index) =>
         index === pageIndex
-          ? { ...page, messages: page.messages.map((item) => (isSame(item) ? message : item)) }
+          ? { ...page, messages: page.messages.map((item) => (isSame(item) ? newerCopy(item, message) : item)) }
           : page,
       ),
     };
@@ -52,7 +64,9 @@ export const mergeNewestPage = (
 ): MessagesInfiniteData => {
   const page = fresh.pages[0];
   if (!page) return current;
-  const fetched = page.messages;
+  const shown = messagesInOrder(current);
+  const shownById = new Map(shown.map((message) => [message.id, message]));
+  const fetched = page.messages.map((message) => newerCopy(shownById.get(message.id), message));
   const ids = new Set(fetched.map((message) => message.id));
   const clientIds = new Set(fetched.map((message) => message.clientMessageId).filter(Boolean));
   const isFetched = (message: Message) =>
@@ -60,7 +74,6 @@ export const mergeNewestPage = (
 
   const first = fetched[0]?.createdAt ?? "";
   const last = fetched[fetched.length - 1]?.createdAt ?? "";
-  const shown = messagesInOrder(current);
   const newer = shown.filter(
     (message) => !isFetched(message) && (isUnsent(message) || message.createdAt > last),
   );

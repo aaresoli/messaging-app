@@ -127,6 +127,7 @@ export function useVirtualizer({
 
   return {
     getTotalSize,
+    getItemOffset: (index: number) => offsets[index] ?? 0,
     getVirtualItems,
     measureElement,
     isVisible: viewport.clientHeight > 0,
