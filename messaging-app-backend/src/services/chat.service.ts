@@ -466,7 +466,7 @@ export const startGroupChat = async (
   return formatted;
 };
 
-const parseKeysetCursor = (cursor?: string) => {
+export const parseKeysetCursor = (cursor?: string) => {
   if (!cursor) return null;
   const idx = cursor.indexOf("_");
   if (idx === -1) return { id: cursor, tsIso: null };
@@ -476,7 +476,7 @@ const parseKeysetCursor = (cursor?: string) => {
   return { id, tsIso: new Date(ms).toISOString() };
 };
 
-const encodeKeysetCursor = (createdAt: Date | string, id: string) =>
+export const encodeKeysetCursor = (createdAt: Date | string, id: string) =>
   `${new Date(createdAt).getTime()}_${id}`;
 
 export const getMessages = async (
