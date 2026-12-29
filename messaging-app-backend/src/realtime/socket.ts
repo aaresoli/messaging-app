@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from "node:http";
 import { parse as parseCookie } from "cookie";
 import { Server, type Socket } from "socket.io";
-import { ACCESS_COOKIE, verifyAccessToken } from "../auth/tokens.js";
+import { ACCESS_COOKIE, verifyAccessToken, type Session } from "../auth/tokens.js";
 import { allowedOrigins } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import { pool, prisma } from "../db/prisma.js";
@@ -19,6 +19,7 @@ import {
   tagW3Ack,
   tagW3Event,
 } from "./binaryParser.js";
+import { trackSessionSocket } from "./sessionSockets.js";
 import {
   WIRE_BINARY_VERSION,
   WIRE_EVENT,
@@ -313,7 +314,8 @@ export const attachSocketServer = (server: HttpServer) => {
   });
 
   io.on("connection", (socket) => {
-    const user = socket.data.user as { id: string; email: string };
+    const user = socket.data.user as Session;
+    trackSessionSocket(socket, user);
     const authW = socket.handshake.auth?.w;
     const queryW = socket.handshake.query?.w;
     const wireVersion =
@@ -571,7 +573,8 @@ export const attachSocketServer = (server: HttpServer) => {
         const lastSeen = new Date();
         void persistPresence(user.id, false, lastSeen);
         void emitPresenceToPeers(user.id, false, lastSeen);
-      }, 1500);
+        // An expired sign-in is renewed before reconnecting, which takes longer than a page reload.
+      }, socket.data.signInExpired ? 10_000 : 1500);
       offlineTimers.set(user.id, timer);
     });
 

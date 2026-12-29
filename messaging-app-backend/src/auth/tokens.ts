@@ -13,11 +13,17 @@ export type AuthUser = {
   email: string;
 };
 
+/** What a token says: who, which browser, and until when. */
+export type Session = AuthUser & {
+  sessionId?: string;
+  expiresAtMs: number;
+};
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const B64_UUID_RE = /^[A-Za-z0-9_-]{22}$/;
 const EXP36_RE = /^[0-9a-z]{7}$/;
 
-const ACCESS_TTL_SEC = 15 * 60;
+export const ACCESS_TTL_SEC = 15 * 60;
 const REFRESH_TTL_SEC = 7 * 24 * 60 * 60;
 
 const encodeSub = (id: string): string => {
@@ -30,6 +36,9 @@ const decodeSub = (sub: string): string => {
   const hex = Buffer.from(sub, "base64url").toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
+
+/** Marks one signed-in browser. It stays the same when the sign-in is renewed. */
+export const createSessionId = () => crypto.randomBytes(6).toString("base64url");
 
 const signTokenBody = (body: string, secret: string, typeTag: "a" | "r"): string =>
   crypto
@@ -44,20 +53,25 @@ const createCompactToken = (
   secret: string,
   ttlSec: number,
   typeTag: "a" | "r",
+  sessionId?: string,
 ): string => {
   const expSec = Math.floor(Date.now() / 1000) + ttlSec;
   const exp36 = expSec.toString(36).padStart(7, "0");
-  const body = `${encodeSub(user.id)}${exp36}`;
+  const body = `${encodeSub(user.id)}${sessionId ? `~${sessionId}` : ""}${exp36}`;
   return `${body}.${signTokenBody(body, secret, typeTag)}`;
 };
 
-export const createAccessToken = (user: AuthUser) =>
-  createCompactToken(user, env.JWT_ACCESS_SECRET, ACCESS_TTL_SEC, "a");
+export const createAccessToken = (user: AuthUser, sessionId?: string) =>
+  createCompactToken(user, env.JWT_ACCESS_SECRET, ACCESS_TTL_SEC, "a", sessionId);
 
-export const createRefreshToken = (user: AuthUser) =>
-  createCompactToken(user, env.JWT_REFRESH_SECRET, REFRESH_TTL_SEC, "r");
+export const createRefreshToken = (user: AuthUser, sessionId?: string) =>
+  createCompactToken(user, env.JWT_REFRESH_SECRET, REFRESH_TTL_SEC, "r", sessionId);
 
-const verifyToken = (token: string, secret: string, type: "access" | "refresh"): AuthUser => {
+const verifyToken = (token: string, secret: string, type: "access" | "refresh"): Session => {
+  // cookie-parser turns a cookie that starts with "j:" into an object.
+  if (typeof token !== "string") {
+    throw new AppError(401, "Invalid or expired session", "INVALID_TOKEN");
+  }
   const dotIdx = token.indexOf(".");
   if (dotIdx <= 7 || token.indexOf(".", dotIdx + 1) !== -1) {
     throw new AppError(401, "Invalid or expired session", "INVALID_TOKEN");
@@ -81,7 +95,8 @@ const verifyToken = (token: string, secret: string, type: "access" | "refresh"):
     throw new AppError(401, "Invalid or expired session", "INVALID_TOKEN");
   }
 
-  return { id: decodeSub(body.slice(0, -7)), email: "" };
+  const [sub, sessionId] = body.slice(0, -7).split("~");
+  return { id: decodeSub(sub), email: "", sessionId, expiresAtMs: expSec * 1000 };
 };
 
 export const verifyAccessToken = (token: string) =>
@@ -109,12 +124,16 @@ export const setCompactCookie = (
   appendSetCookie(res, serializeCookie(name, value, options));
 };
 
-export const setAuthCookies = (res: Response, user: AuthUser) => {
-  setCompactCookie(res, ACCESS_COOKIE, createAccessToken(user), {
+export const setAuthCookies = (
+  res: Response,
+  user: AuthUser,
+  sessionId = createSessionId(),
+) => {
+  setCompactCookie(res, ACCESS_COOKIE, createAccessToken(user, sessionId), {
     ...cookieOptions,
     maxAge: ACCESS_TTL_SEC,
   });
-  setCompactCookie(res, REFRESH_COOKIE, createRefreshToken(user), {
+  setCompactCookie(res, REFRESH_COOKIE, createRefreshToken(user, sessionId), {
     ...cookieOptions,
     path: REFRESH_COOKIE_PATH,
     maxAge: REFRESH_TTL_SEC,
