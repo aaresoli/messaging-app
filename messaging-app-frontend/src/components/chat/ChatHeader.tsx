@@ -55,6 +55,7 @@ export function ChatHeader({
     <header className="flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-panel px-4">
       <button
         onClick={onBack}
+        aria-label="Back to chats"
         className="grid h-10 w-10 place-items-center rounded-md md:hidden"
       >
         <ArrowLeft size={20} />

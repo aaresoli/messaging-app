@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate } from "../lib/router";
 import { Mail, MessageSquareText, ShieldCheck, UserRound, KeyRound } from "../components/Icons";
 import { useAuth } from "../contexts/AuthProvider";
@@ -11,6 +11,10 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isRegister = mode === "register";
+
+  useEffect(() => {
+    document.title = isRegister ? "Create account · Relay" : "Log in · Relay";
+  }, [isRegister]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -54,11 +58,11 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
   };
 
   return (
-    <main className="grid min-h-screen grid-cols-1 overflow-hidden lg:grid-cols-[minmax(420px,520px)_1fr]">
-      <section className="flex min-h-screen items-center justify-center px-6 py-10">
+    <main className="grid min-h-dvh grid-cols-1 overflow-hidden lg:grid-cols-[minmax(420px,520px)_1fr]">
+      <section className="flex min-h-dvh items-center justify-center px-6 py-10">
         <div className="w-full max-w-md">
           <div className="mb-10 flex items-center gap-3">
-            <span className="grid h-11 w-11 place-items-center rounded-full bg-ink text-panel">
+            <span className="grid h-11 w-11 place-items-center rounded-full bg-action text-on-action">
               <MessageSquareText size={22} />
             </span>
             <div>
@@ -83,16 +87,16 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
               <div className="grid grid-cols-2 gap-3">
                 <label className="space-y-2">
                   <span className="text-xs font-semibold uppercase tracking-wide text-muted">First</span>
-                  <span className="flex items-center gap-2 border-b border-line py-2">
+                  <span className="field flex items-center gap-2 rounded-t border-b border-line px-1 py-2">
                     <UserRound size={18} className="text-muted" />
-                    <input name="firstName" required className="w-full bg-transparent outline-none" />
+                    <input name="firstName" required maxLength={40} autoComplete="given-name" className="w-full bg-transparent" />
                   </span>
                 </label>
                 <label className="space-y-2">
                   <span className="text-xs font-semibold uppercase tracking-wide text-muted">Last</span>
-                  <span className="flex items-center gap-2 border-b border-line py-2">
+                  <span className="field flex items-center gap-2 rounded-t border-b border-line px-1 py-2">
                     <UserRound size={18} className="text-muted" />
-                    <input name="lastName" required className="w-full bg-transparent outline-none" />
+                    <input name="lastName" required maxLength={40} autoComplete="family-name" className="w-full bg-transparent" />
                   </span>
                 </label>
               </div>
@@ -100,14 +104,14 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
 
             <label className="block space-y-2">
               <span className="text-xs font-semibold uppercase tracking-wide text-muted">Email</span>
-              <span className="flex items-center gap-2 border-b border-line py-2">
+              <span className="field flex items-center gap-2 rounded-t border-b border-line px-1 py-2">
                 <Mail size={18} className="text-muted" />
                 <input
                   name="email"
                   type="email"
                   required
                   autoComplete="email"
-                  className="w-full bg-transparent outline-none"
+                  className="w-full bg-transparent"
                   placeholder="you@example.com"
                 />
               </span>
@@ -115,7 +119,7 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
 
             <label className="block space-y-2">
               <span className="text-xs font-semibold uppercase tracking-wide text-muted">Password</span>
-              <span className="flex items-center gap-2 border-b border-line py-2">
+              <span className="field flex items-center gap-2 rounded-t border-b border-line px-1 py-2">
                 <KeyRound size={18} className="text-muted" />
                 <input
                   name="password"
@@ -123,14 +127,14 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
                   required
                   minLength={isRegister ? 8 : 1}
                   autoComplete={isRegister ? "new-password" : "current-password"}
-                  className="w-full bg-transparent outline-none"
+                  className="w-full bg-transparent"
                   placeholder={isRegister ? "Minimum 8 characters" : "Your password"}
                 />
               </span>
             </label>
 
             {error && (
-              <div className="rounded-md border border-coral/30 bg-coral/10 px-4 py-3 text-sm text-coral">
+              <div role="alert" className="rounded-md border border-coral/30 bg-coral/10 px-4 py-3 text-sm text-coral">
                 {error}
               </div>
             )}
@@ -139,9 +143,9 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
               <button
                 type="submit"
                 disabled={loading}
-                className="h-12 rounded-md bg-ink px-5 font-semibold text-panel transition hover:bg-skyline disabled:opacity-60"
+                className="h-12 rounded-md bg-action px-5 font-semibold text-on-action transition hover:bg-action-hover disabled:opacity-60"
               >
-                {loading ? "Please wait..." : isRegister ? "Create account" : "Sign in"}
+                {loading ? "Please wait…" : isRegister ? "Create account" : "Sign in"}
               </button>
               {!isRegister && (
                 <button
@@ -157,7 +161,7 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
 
             <p className="text-sm text-muted">
               {isRegister ? "Already have an account?" : "Need an account?"}{" "}
-              <Link className="font-semibold text-fern" to={isRegister ? "/login" : "/sign-up"}>
+              <Link className="font-semibold text-fern underline-offset-4 hover:underline" to={isRegister ? "/login" : "/sign-up"}>
                 {isRegister ? "Sign in" : "Create one"}
               </Link>
             </p>
@@ -165,18 +169,18 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
         </div>
       </section>
 
-      <section className="relative hidden min-h-screen bg-ink text-panel lg:block">
+      <section className="relative hidden min-h-dvh bg-ink text-panel lg:block">
         <div className="absolute inset-0 bg-[linear-gradient(135deg,rgba(247,243,236,.14)_0_1px,transparent_1px_18px)]" />
         <div className="relative flex h-full flex-col justify-between p-12">
           <div className="max-w-xl">
-            <p className="mb-6 inline-flex items-center gap-2 rounded-full border border-panel/20 px-3 py-1 text-sm text-panel/80">
+            <p className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/25 px-3 py-1 text-sm text-panel/80">
               <ShieldCheck size={16} /> Standard secure messaging
             </p>
             <h2 className="font-serif text-7xl leading-[0.9]">Quick replies. Calm workspace.</h2>
           </div>
           <div className="grid max-w-2xl grid-cols-3 gap-4">
             {["Direct", "Groups", "Media"].map((item) => (
-              <div key={item} className="border-t border-panel/30 pt-4">
+              <div key={item} className="border-t border-white/30 pt-4">
                 <p className="text-2xl font-semibold">{item}</p>
                 <p className="mt-2 text-sm leading-6 text-panel/65">
                   {item === "Direct"

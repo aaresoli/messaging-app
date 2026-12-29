@@ -4,6 +4,7 @@ import { getMessageStatusLabel } from "../../lib/messages";
 import { formatTime } from "../../lib/time";
 import type { Message, SenderSummary } from "../../types";
 import { Avatar, optimizeMediaUrl } from "../Avatar";
+import { LinkedText } from "./LinkedText";
 import { MessageActions, type MessageActionHandlers } from "./MessageActions";
 import { ReplyPreview } from "./ReplyPreview";
 
@@ -80,7 +81,7 @@ export const MessageBubble = memo(function MessageBubble({
             />
           ) : (
             <p className="whitespace-pre-wrap break-words text-sm leading-6">
-              {message.content}
+              <LinkedText text={message.content} />
             </p>
           )}
           <span

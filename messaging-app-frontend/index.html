@@ -3,8 +3,32 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='12' fill='%2315171a'/%3E%3Cpath d='M7.9 17.5A6.5 6.5 0 1 0 5.5 15L4 19Z' fill='none' stroke='%23fffaf2' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Log in</title>
+    <!-- resizes-content keeps the message box above the on-screen keyboard. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#fffaf2" />
+    <title>Relay</title>
+    <script>
+      // Runs before anything is drawn, so the page never shows the wrong theme first.
+      (function () {
+        var system = matchMedia("(prefers-color-scheme: dark)");
+        window.applyTheme = function () {
+          var choice = null;
+          try {
+            choice = localStorage.getItem("theme");
+          } catch (error) {
+            // Storage can be blocked. Follow the system then.
+          }
+          var dark = choice === "dark" || (choice !== "light" && system.matches);
+          var root = document.documentElement;
+          root.dataset.theme = dark ? "dark" : "light";
+          root.style.colorScheme = root.dataset.theme;
+          document.querySelector('meta[name="theme-color"]').content = dark ? "#1e1c19" : "#fffaf2";
+        };
+        window.applyTheme();
+        system.addEventListener("change", window.applyTheme);
+        window.addEventListener("storage", window.applyTheme);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

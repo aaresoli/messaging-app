@@ -15,6 +15,8 @@ import {
   type JumpTarget,
 } from "../../lib/messageWindow";
 import { useInfiniteQuery, useQueryClient } from "../../lib/query";
+import { continuesGroup } from "../../lib/days";
+import { useKeepAtBottom } from "../../lib/keepAtBottom";
 import { fullName } from "../../lib/time";
 import { useVirtualizer } from "../../lib/virtual";
 import type { Chat, Message, MessagesPage, User, UsersMap } from "../../types";
@@ -22,6 +24,9 @@ import { ChatHeader } from "./ChatHeader";
 import type { MessageActionHandlers } from "./MessageActions";
 import { MessageBubble } from "./MessageBubble";
 import { MessageComposer } from "./MessageComposer";
+import { MessageGroupHead } from "./MessageGroupHead";
+import { MessageRow } from "./MessageRow";
+import { MessagesPlaceholder } from "../Placeholders";
 
 // Row heights are guesses until a row is drawn, so the list keeps correcting its place for a moment.
 const SETTLE_MS = 600;
@@ -226,17 +231,8 @@ export function ChatPane({
     settledJumpRef.current = jump;
   };
 
-  // An edit, a reaction or the reply bar can push the newest message out of sight. Follow it, but only
-  // for someone who was already at the bottom of the newest messages.
-  const bottomRef = useRef({ max: 0, atBottom: false });
-  useLayoutEffect(() => {
-    const scroll = scrollRef.current;
-    if (!scroll || !isVisible) return;
-    const max = scroll.scrollHeight - scroll.clientHeight;
-    const jumping = jumpShown && settledJumpRef.current !== jump;
-    if (!jumping && bottomRef.current.atBottom && max > bottomRef.current.max) scroll.scrollTop = max;
-    bottomRef.current = { max, atBottom: !jumping && reachesLatest && max - scroll.scrollTop <= 4 };
-  });
+  // While an old message is open, or there is more to load below, staying at the bottom would skip messages.
+  useKeepAtBottom(scrollRef, listRef, reachesLatest && !jumpShown);
 
   const [target, setTarget] = useState<ComposerTarget | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -367,12 +363,24 @@ export function ChatPane({
             Load older
           </button>
         )}
+        {messages.length === 0 && (
+          <MessagesPlaceholder
+            chatName={chat.name}
+            isGroup={chat.isGroup}
+            loading={messagesQuery.isLoading}
+            failed={messagesQuery.isError}
+            onRetry={() =>
+              void queryClient.invalidateQueries({ queryKey: ["messages", chat.id] })
+            }
+          />
+        )}
         <div
           ref={listRef}
           style={{ height: virtualizer.getTotalSize(), position: "relative" }}
         >
           {rows.map((row) => {
             const message = messages[row.index];
+            const previous = messages[row.index - 1];
             const mine = message.senderId === currentUser.id;
             const replyTo = message.ext?.replyTo;
             const sender =
@@ -385,27 +393,36 @@ export function ChatPane({
                 : undefined;
 
             return (
-              <div
+              <MessageRow
                 key={row.key}
-                data-index={row.index}
-                ref={virtualizer.measureElement}
-                className={`group absolute left-0 top-0 flex w-full gap-2 rounded-md py-1 transition-colors duration-700 ${
-                  mine ? "justify-end" : "justify-start"
-                } ${row.index === jumpIndex && fadedJump !== jump ? "bg-fern-soft" : ""}`}
-                style={{ transform: `translateY(${row.start}px)` }}
+                index={row.index}
+                start={row.start}
+                measure={virtualizer.measureElement}
               >
-                <MessageBubble
+                <MessageGroupHead
                   message={message}
-                  sender={sender}
-                  mine={mine}
-                  readAt={readAt}
-                  currentUserId={currentUser.id}
-                  replyAuthor={replyTo ? authorName(replyTo.senderId) : ""}
-                  replyLoaded={Boolean(replyTo && messageIndexes.has(replyTo.id))}
-                  highlighted={highlightedId === message.id}
-                  handlers={handlers}
+                  previous={previous}
+                  sender={chat.isGroup && !mine ? sender : undefined}
                 />
-              </div>
+                <div
+                  data-continued={continuesGroup(previous, message) || undefined}
+                  className={`group flex w-full gap-2 rounded-md transition-colors duration-700 ${
+                    mine ? "justify-end" : "justify-start"
+                  } ${row.index === jumpIndex && fadedJump !== jump ? "bg-fern-soft" : ""}`}
+                >
+                  <MessageBubble
+                    message={message}
+                    sender={sender}
+                    mine={mine}
+                    readAt={readAt}
+                    currentUserId={currentUser.id}
+                    replyAuthor={replyTo ? authorName(replyTo.senderId) : ""}
+                    replyLoaded={Boolean(replyTo && messageIndexes.has(replyTo.id))}
+                    highlighted={highlightedId === message.id}
+                    handlers={handlers}
+                  />
+                </div>
+              </MessageRow>
             );
           })}
         </div>
@@ -426,7 +443,7 @@ export function ChatPane({
         <div className="relative">
           <button
             onClick={onJumpEnd}
-            className="absolute bottom-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-ink px-4 py-2 text-sm font-semibold text-panel shadow-md"
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-action px-4 py-2 text-sm font-semibold text-on-action shadow-md"
           >
             Back to latest messages
           </button>

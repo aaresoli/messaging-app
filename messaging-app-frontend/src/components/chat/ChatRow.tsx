@@ -36,6 +36,7 @@ export const ChatRow = memo(function ChatRow({
     >
       <button
         onClick={() => onSelect(chat.id)}
+        aria-current={active ? "true" : undefined}
         className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 text-left"
       >
         {chat.isGroup ? (
@@ -75,6 +76,7 @@ export const ChatRow = memo(function ChatRow({
             }
           >
             {chat.unreadCount}
+            <span className="sr-only"> unread</span>
           </span>
         )}
       </button>
