@@ -2,12 +2,13 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react
 import { Avatar } from "../components/Avatar";
 import { LogOut, MessageCircle, Plus, Search, Settings, Users } from "../components/Icons";
 import { ChatPane } from "../components/chat/ChatPane";
-import { ChatRow } from "../components/chat/ChatRow";
+import { ChatList } from "../components/chat/ChatList";
 import { MobileNav, RailButton } from "../components/chat/NavButtons";
 import { useAuth } from "../contexts/AuthProvider";
 import { SocketProvider, moveChatToTopOrUpdate, useSocketActions } from "../contexts/SocketProvider";
 import { apiFetch } from "../lib/api";
-import { sortChats } from "../lib/chats";
+import "../lib/groups";
+import { isChatArchived, sortChats } from "../lib/chats";
 import { useQuery, useQueryClient } from "../lib/query";
 import { fullName } from "../lib/time";
 import type { Chat, ChatsResponse, Message, User, UsersMap } from "../types";
@@ -31,7 +32,7 @@ function WorkspaceInner() {
   const { user, logout, refreshUser } = useAuth();
   const { joinChat, leaveChat, markChatRead } = useSocketActions();
   const queryClient = useQueryClient();
-  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [activeChatId, setActiveChatId] = useState<string | null | undefined>();
   const [panel, setPanel] = useState<"chats" | "users" | "profile">("chats");
   const [search, setSearch] = useState("");
   const [groupOpen, setGroupOpen] = useState(false);
@@ -73,12 +74,21 @@ function WorkspaceInner() {
   const chats = chatsQuery.data ?? EMPTY_CHATS;
   const usersMap = usersMapQuery.data ?? EMPTY_USERS_MAP;
 
-  const effectiveChatId = activeChatId ?? chats[0]?.id ?? null;
+  // The first chat opens by itself once. After that, chats changing places must not switch the open one.
+  const firstChatId = chats.find((chat) => !isChatArchived(chat))?.id;
+  if (activeChatId === undefined && firstChatId) setActiveChatId(firstChatId);
+  const effectiveChatId = activeChatId ?? null;
 
   const activeChat = useMemo(
     () => chats.find((chat) => chat.id === effectiveChatId) ?? null,
     [chats, effectiveChatId],
   );
+
+  // The open chat is gone: this person left it, or was removed.
+  if (activeChatId && chatsQuery.data && !activeChat) {
+    setActiveChatId(null);
+    setMobileChatOpen(false);
+  }
 
   useEffect(() => {
     if (!effectiveChatId) return;
@@ -147,7 +157,7 @@ function WorkspaceInner() {
       queryClient.setQueryData<Chat[]>(["chats"], (old) => {
         const existing = old ?? EMPTY_CHATS;
         const without = existing.filter((c) => c.id !== result.chat.id);
-        return [result.chat, ...without];
+        return sortChats([result.chat, ...without]);
       });
       setActiveChatId(result.chat.id);
       setPanel("chats");
@@ -245,17 +255,16 @@ function WorkspaceInner() {
             {panel === "users" && usersQuery.isLoading && (
               <p className="px-4 py-6 text-sm text-muted">Loading people…</p>
             )}
-            {panel === "chats" &&
-              filteredChats.map((chat) => (
-                <ChatRow
-                  key={chat.id}
-                  chat={chat}
-                  currentUserId={user.id}
-                  usersMap={usersMap}
-                  active={chat.id === effectiveChatId}
-                  onSelect={handleSelectChat}
-                />
-              ))}
+            {panel === "chats" && (
+              <ChatList
+                chats={filteredChats}
+                currentUserId={user.id}
+                usersMap={usersMap}
+                activeChatId={effectiveChatId}
+                searching={normalizedSearch !== ""}
+                onSelect={handleSelectChat}
+              />
+            )}
 
             {panel === "users" &&
               filteredUsers.map((item) => (
@@ -317,10 +326,12 @@ function WorkspaceInner() {
                 ...(old ?? {}),
                 ...result.users,
               }));
-              queryClient.setQueryData<Chat[]>(["chats"], (old) => [
-                result.chat,
-                ...(old ?? EMPTY_CHATS),
-              ]);
+              queryClient.setQueryData<Chat[]>(["chats"], (old) =>
+                sortChats([
+                  result.chat,
+                  ...(old ?? EMPTY_CHATS).filter((c) => c.id !== result.chat.id),
+                ]),
+              );
               setActiveChatId(result.chat.id);
               setMobileChatOpen(true);
               setGroupOpen(false);

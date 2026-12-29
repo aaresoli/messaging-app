@@ -16,7 +16,7 @@ import {
   startDirectChat,
   startGroupChat,
 } from "../services/chat.service.js";
-import { emitChatRead, emitMessageCreated } from "../realtime/socket.js";
+import { emitChatEvent, emitChatRead, emitMessageCreated } from "../realtime/socket.js";
 import { encodeWireChats, encodeWireMessages, wantsWireV2, wantsWireV3 } from "../wire/httpWire.js";
 import { encodeWire3Chats, encodeWire3MessageAck, encodeWire3Messages } from "../wire/httpWire3.js";
 
@@ -48,6 +48,7 @@ chatRouter.post("/chats/group", async (req, res) => {
   const user = getCurrentUser(req);
   const input = groupChatSchema.parse(req.body);
   const result = await startGroupChat(user.id, input.name, input.memberIds);
+  emitChatEvent(result.chat.memberIds, { type: "chat:added", chatId: result.chat.id, data: null });
   res.status(201).json(result);
 });
 

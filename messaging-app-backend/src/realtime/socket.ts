@@ -665,6 +665,19 @@ export const emitMessageCreated = (
   }
 };
 
+/** Stops every open device of these users from hearing or typing in a chat they are no longer in. */
+export const removeFromChatRoom = (userIds: string[], chatId: string) => {
+  if (!io) return;
+  for (const userId of userIds) {
+    for (const socketId of io.sockets.adapter.rooms.get(userRoom(userId)) ?? []) {
+      const target = io.sockets.sockets.get(socketId);
+      if (!target) continue;
+      target.leave(chatRoom(chatId));
+      joinedChats(target).delete(chatId);
+    }
+  }
+};
+
 export type ChatEvent = { type: string; chatId: string; data: unknown };
 
 /** Tells every open device of these users that something in a chat changed. Sent as plain JSON. */

@@ -31,6 +31,7 @@ import {
 import { upsertMessage, type MessagesInfiniteData } from "../lib/messagePages";
 import { SEND_TIMEOUT_MS, emitWithReply } from "../lib/socketSend";
 import { applyChatEvent, type ChatEvent } from "../lib/chatEvents";
+import { extAfterMessage, placeChatFirst } from "../lib/chats";
 import type { Chat, Message, User, UsersMap } from "../types";
 
 type SocketStatusState = {
@@ -73,19 +74,10 @@ export const moveChatToTopOrUpdate = (
   if (!chats || chats.length === 0) return chats;
   const idx = chats.findIndex((c) => c.id === chatId);
   if (idx === -1) return chats;
-  const updated = updater(chats[idx]);
-  if (idx === 0) {
-    const copy = [...chats];
-    copy[0] = updated;
-    return copy;
-  }
-  const copy = new Array<Chat>(chats.length);
-  copy[0] = updated;
-  let pos = 1;
-  for (let i = 0; i < chats.length; i++) {
-    if (i !== idx) copy[pos++] = chats[i];
-  }
-  return copy;
+  return placeChatFirst(
+    chats.filter((_, i) => i !== idx),
+    updater(chats[idx]),
+  );
 };
 
 export const SocketProvider = ({ children }: { children: ReactNode }) => {
@@ -224,6 +216,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
       queryClient.setQueryData<Chat[]>(["chats"], (old) =>
         moveChatToTopOrUpdate(old, chatId, (chat) => ({
           ...chat,
+          ext: extAfterMessage(chat, message, currentUserId),
           lastMessage: message,
           lastMessageAt: message.createdAt,
           unreadCount:

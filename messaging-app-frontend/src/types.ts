@@ -15,7 +15,13 @@ export type UsersMap = Record<string, User>;
 
 // Fields added after the compact wire formats were fixed. Each feature adds its own here.
 export type MessageExt = Record<string, unknown>;
-export type ChatExt = Record<string, unknown>;
+export type ChatExt = {
+  [key: string]: unknown;
+  // The signed-in person's own settings for the chat. Left out when off.
+  pinned?: boolean;
+  muted?: boolean;
+  archived?: boolean;
+};
 
 export type Message = {
   id: string;
