@@ -14,7 +14,14 @@ export type SenderSummary = Pick<User, "id" | "firstName" | "lastName" | "avatar
 export type UsersMap = Record<string, User>;
 
 // Fields added after the compact wire formats were fixed. Each feature adds its own here.
-export type MessageExt = Record<string, unknown>;
+export type MessageExt = {
+  /** Goes up with every edit, deletion and reaction. */
+  revision?: number;
+  edited?: true;
+  deleted?: true;
+  replyTo?: { id: string; senderId: string; type: Message["type"]; content: string; deleted?: true };
+  reactions?: Array<{ emoji: string; userIds: string[] }>;
+};
 export type ChatExt = Record<string, unknown>;
 
 export type Message = {

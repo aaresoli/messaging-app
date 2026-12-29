@@ -28,10 +28,12 @@ export type AggregateMessage = {
 
 export type MessageAvgAggregateOutputType = {
   mediaSize: number | null
+  revision: number | null
 }
 
 export type MessageSumAggregateOutputType = {
   mediaSize: number | null
+  revision: number | null
 }
 
 export type MessageMinAggregateOutputType = {
@@ -50,6 +52,10 @@ export type MessageMinAggregateOutputType = {
   mediaSize: number | null
   legacyReceiverId: string | null
   legacyRead: boolean | null
+  replyToId: string | null
+  editedAt: Date | null
+  deletedAt: Date | null
+  revision: number | null
 }
 
 export type MessageMaxAggregateOutputType = {
@@ -68,6 +74,10 @@ export type MessageMaxAggregateOutputType = {
   mediaSize: number | null
   legacyReceiverId: string | null
   legacyRead: boolean | null
+  replyToId: string | null
+  editedAt: Date | null
+  deletedAt: Date | null
+  revision: number | null
 }
 
 export type MessageCountAggregateOutputType = {
@@ -86,16 +96,22 @@ export type MessageCountAggregateOutputType = {
   mediaSize: number
   legacyReceiverId: number
   legacyRead: number
+  replyToId: number
+  editedAt: number
+  deletedAt: number
+  revision: number
   _all: number
 }
 
 
 export type MessageAvgAggregateInputType = {
   mediaSize?: true
+  revision?: true
 }
 
 export type MessageSumAggregateInputType = {
   mediaSize?: true
+  revision?: true
 }
 
 export type MessageMinAggregateInputType = {
@@ -114,6 +130,10 @@ export type MessageMinAggregateInputType = {
   mediaSize?: true
   legacyReceiverId?: true
   legacyRead?: true
+  replyToId?: true
+  editedAt?: true
+  deletedAt?: true
+  revision?: true
 }
 
 export type MessageMaxAggregateInputType = {
@@ -132,6 +152,10 @@ export type MessageMaxAggregateInputType = {
   mediaSize?: true
   legacyReceiverId?: true
   legacyRead?: true
+  replyToId?: true
+  editedAt?: true
+  deletedAt?: true
+  revision?: true
 }
 
 export type MessageCountAggregateInputType = {
@@ -150,6 +174,10 @@ export type MessageCountAggregateInputType = {
   mediaSize?: true
   legacyReceiverId?: true
   legacyRead?: true
+  replyToId?: true
+  editedAt?: true
+  deletedAt?: true
+  revision?: true
   _all?: true
 }
 
@@ -255,6 +283,10 @@ export type MessageGroupByOutputType = {
   mediaSize: number | null
   legacyReceiverId: string | null
   legacyRead: boolean | null
+  replyToId: string | null
+  editedAt: Date | null
+  deletedAt: Date | null
+  revision: number
   _count: MessageCountAggregateOutputType | null
   _avg: MessageAvgAggregateOutputType | null
   _sum: MessageSumAggregateOutputType | null
@@ -296,8 +328,15 @@ export type MessageWhereInput = {
   mediaSize?: Prisma.IntNullableFilter<"Message"> | number | null
   legacyReceiverId?: Prisma.StringNullableFilter<"Message"> | string | null
   legacyRead?: Prisma.BoolNullableFilter<"Message"> | boolean | null
+  replyToId?: Prisma.StringNullableFilter<"Message"> | string | null
+  editedAt?: Prisma.DateTimeNullableFilter<"Message"> | Date | string | null
+  deletedAt?: Prisma.DateTimeNullableFilter<"Message"> | Date | string | null
+  revision?: Prisma.IntFilter<"Message"> | number
   chat?: Prisma.XOR<Prisma.ChatScalarRelationFilter, Prisma.ChatWhereInput>
   sender?: Prisma.XOR<Prisma.UserScalarRelationFilter, Prisma.UserWhereInput>
+  replyTo?: Prisma.XOR<Prisma.MessageNullableScalarRelationFilter, Prisma.MessageWhereInput> | null
+  replies?: Prisma.MessageListRelationFilter
+  reactions?: Prisma.MessageReactionListRelationFilter
 }
 
 export type MessageOrderByWithRelationInput = {
@@ -316,8 +355,15 @@ export type MessageOrderByWithRelationInput = {
   mediaSize?: Prisma.SortOrderInput | Prisma.SortOrder
   legacyReceiverId?: Prisma.SortOrderInput | Prisma.SortOrder
   legacyRead?: Prisma.SortOrderInput | Prisma.SortOrder
+  replyToId?: Prisma.SortOrderInput | Prisma.SortOrder
+  editedAt?: Prisma.SortOrderInput | Prisma.SortOrder
+  deletedAt?: Prisma.SortOrderInput | Prisma.SortOrder
+  revision?: Prisma.SortOrder
   chat?: Prisma.ChatOrderByWithRelationInput
   sender?: Prisma.UserOrderByWithRelationInput
+  replyTo?: Prisma.MessageOrderByWithRelationInput
+  replies?: Prisma.MessageOrderByRelationAggregateInput
+  reactions?: Prisma.MessageReactionOrderByRelationAggregateInput
 }
 
 export type MessageWhereUniqueInput = Prisma.AtLeast<{
@@ -340,8 +386,15 @@ export type MessageWhereUniqueInput = Prisma.AtLeast<{
   mediaSize?: Prisma.IntNullableFilter<"Message"> | number | null
   legacyReceiverId?: Prisma.StringNullableFilter<"Message"> | string | null
   legacyRead?: Prisma.BoolNullableFilter<"Message"> | boolean | null
+  replyToId?: Prisma.StringNullableFilter<"Message"> | string | null
+  editedAt?: Prisma.DateTimeNullableFilter<"Message"> | Date | string | null
+  deletedAt?: Prisma.DateTimeNullableFilter<"Message"> | Date | string | null
+  revision?: Prisma.IntFilter<"Message"> | number
   chat?: Prisma.XOR<Prisma.ChatScalarRelationFilter, Prisma.ChatWhereInput>
   sender?: Prisma.XOR<Prisma.UserScalarRelationFilter, Prisma.UserWhereInput>
+  replyTo?: Prisma.XOR<Prisma.MessageNullableScalarRelationFilter, Prisma.MessageWhereInput> | null
+  replies?: Prisma.MessageListRelationFilter
+  reactions?: Prisma.MessageReactionListRelationFilter
 }, "id" | "senderId_clientMessageId">
 
 export type MessageOrderByWithAggregationInput = {
@@ -360,6 +413,10 @@ export type MessageOrderByWithAggregationInput = {
   mediaSize?: Prisma.SortOrderInput | Prisma.SortOrder
   legacyReceiverId?: Prisma.SortOrderInput | Prisma.SortOrder
   legacyRead?: Prisma.SortOrderInput | Prisma.SortOrder
+  replyToId?: Prisma.SortOrderInput | Prisma.SortOrder
+  editedAt?: Prisma.SortOrderInput | Prisma.SortOrder
+  deletedAt?: Prisma.SortOrderInput | Prisma.SortOrder
+  revision?: Prisma.SortOrder
   _count?: Prisma.MessageCountOrderByAggregateInput
   _avg?: Prisma.MessageAvgOrderByAggregateInput
   _max?: Prisma.MessageMaxOrderByAggregateInput
@@ -386,6 +443,10 @@ export type MessageScalarWhereWithAggregatesInput = {
   mediaSize?: Prisma.IntNullableWithAggregatesFilter<"Message"> | number | null
   legacyReceiverId?: Prisma.StringNullableWithAggregatesFilter<"Message"> | string | null
   legacyRead?: Prisma.BoolNullableWithAggregatesFilter<"Message"> | boolean | null
+  replyToId?: Prisma.StringNullableWithAggregatesFilter<"Message"> | string | null
+  editedAt?: Prisma.DateTimeNullableWithAggregatesFilter<"Message"> | Date | string | null
+  deletedAt?: Prisma.DateTimeNullableWithAggregatesFilter<"Message"> | Date | string | null
+  revision?: Prisma.IntWithAggregatesFilter<"Message"> | number
 }
 
 export type MessageCreateInput = {
@@ -402,8 +463,14 @@ export type MessageCreateInput = {
   mediaSize?: number | null
   legacyReceiverId?: string | null
   legacyRead?: boolean | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
   chat: Prisma.ChatCreateNestedOneWithoutMessagesInput
   sender: Prisma.UserCreateNestedOneWithoutSentMessagesInput
+  replyTo?: Prisma.MessageCreateNestedOneWithoutRepliesInput
+  replies?: Prisma.MessageCreateNestedManyWithoutReplyToInput
+  reactions?: Prisma.MessageReactionCreateNestedManyWithoutMessageInput
 }
 
 export type MessageUncheckedCreateInput = {
@@ -422,6 +489,12 @@ export type MessageUncheckedCreateInput = {
   mediaSize?: number | null
   legacyReceiverId?: string | null
   legacyRead?: boolean | null
+  replyToId?: string | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
+  replies?: Prisma.MessageUncheckedCreateNestedManyWithoutReplyToInput
+  reactions?: Prisma.MessageReactionUncheckedCreateNestedManyWithoutMessageInput
 }
 
 export type MessageUpdateInput = {
@@ -438,8 +511,14 @@ export type MessageUpdateInput = {
   mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
   chat?: Prisma.ChatUpdateOneRequiredWithoutMessagesNestedInput
   sender?: Prisma.UserUpdateOneRequiredWithoutSentMessagesNestedInput
+  replyTo?: Prisma.MessageUpdateOneWithoutRepliesNestedInput
+  replies?: Prisma.MessageUpdateManyWithoutReplyToNestedInput
+  reactions?: Prisma.MessageReactionUpdateManyWithoutMessageNestedInput
 }
 
 export type MessageUncheckedUpdateInput = {
@@ -458,6 +537,12 @@ export type MessageUncheckedUpdateInput = {
   mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  replyToId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
+  replies?: Prisma.MessageUncheckedUpdateManyWithoutReplyToNestedInput
+  reactions?: Prisma.MessageReactionUncheckedUpdateManyWithoutMessageNestedInput
 }
 
 export type MessageCreateManyInput = {
@@ -476,6 +561,10 @@ export type MessageCreateManyInput = {
   mediaSize?: number | null
   legacyReceiverId?: string | null
   legacyRead?: boolean | null
+  replyToId?: string | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
 }
 
 export type MessageUpdateManyMutationInput = {
@@ -492,6 +581,9 @@ export type MessageUpdateManyMutationInput = {
   mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
 }
 
 export type MessageUncheckedUpdateManyInput = {
@@ -510,6 +602,10 @@ export type MessageUncheckedUpdateManyInput = {
   mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  replyToId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
 }
 
 export type MessageListRelationFilter = {
@@ -520,6 +616,11 @@ export type MessageListRelationFilter = {
 
 export type MessageOrderByRelationAggregateInput = {
   _count?: Prisma.SortOrder
+}
+
+export type MessageNullableScalarRelationFilter = {
+  is?: Prisma.MessageWhereInput | null
+  isNot?: Prisma.MessageWhereInput | null
 }
 
 export type MessageSenderIdClientMessageIdCompoundUniqueInput = {
@@ -543,10 +644,15 @@ export type MessageCountOrderByAggregateInput = {
   mediaSize?: Prisma.SortOrder
   legacyReceiverId?: Prisma.SortOrder
   legacyRead?: Prisma.SortOrder
+  replyToId?: Prisma.SortOrder
+  editedAt?: Prisma.SortOrder
+  deletedAt?: Prisma.SortOrder
+  revision?: Prisma.SortOrder
 }
 
 export type MessageAvgOrderByAggregateInput = {
   mediaSize?: Prisma.SortOrder
+  revision?: Prisma.SortOrder
 }
 
 export type MessageMaxOrderByAggregateInput = {
@@ -565,6 +671,10 @@ export type MessageMaxOrderByAggregateInput = {
   mediaSize?: Prisma.SortOrder
   legacyReceiverId?: Prisma.SortOrder
   legacyRead?: Prisma.SortOrder
+  replyToId?: Prisma.SortOrder
+  editedAt?: Prisma.SortOrder
+  deletedAt?: Prisma.SortOrder
+  revision?: Prisma.SortOrder
 }
 
 export type MessageMinOrderByAggregateInput = {
@@ -583,10 +693,20 @@ export type MessageMinOrderByAggregateInput = {
   mediaSize?: Prisma.SortOrder
   legacyReceiverId?: Prisma.SortOrder
   legacyRead?: Prisma.SortOrder
+  replyToId?: Prisma.SortOrder
+  editedAt?: Prisma.SortOrder
+  deletedAt?: Prisma.SortOrder
+  revision?: Prisma.SortOrder
 }
 
 export type MessageSumOrderByAggregateInput = {
   mediaSize?: Prisma.SortOrder
+  revision?: Prisma.SortOrder
+}
+
+export type MessageScalarRelationFilter = {
+  is?: Prisma.MessageWhereInput
+  isNot?: Prisma.MessageWhereInput
 }
 
 export type MessageCreateNestedManyWithoutSenderInput = {
@@ -673,6 +793,26 @@ export type MessageUncheckedUpdateManyWithoutChatNestedInput = {
   deleteMany?: Prisma.MessageScalarWhereInput | Prisma.MessageScalarWhereInput[]
 }
 
+export type MessageCreateNestedOneWithoutRepliesInput = {
+  create?: Prisma.XOR<Prisma.MessageCreateWithoutRepliesInput, Prisma.MessageUncheckedCreateWithoutRepliesInput>
+  connectOrCreate?: Prisma.MessageCreateOrConnectWithoutRepliesInput
+  connect?: Prisma.MessageWhereUniqueInput
+}
+
+export type MessageCreateNestedManyWithoutReplyToInput = {
+  create?: Prisma.XOR<Prisma.MessageCreateWithoutReplyToInput, Prisma.MessageUncheckedCreateWithoutReplyToInput> | Prisma.MessageCreateWithoutReplyToInput[] | Prisma.MessageUncheckedCreateWithoutReplyToInput[]
+  connectOrCreate?: Prisma.MessageCreateOrConnectWithoutReplyToInput | Prisma.MessageCreateOrConnectWithoutReplyToInput[]
+  createMany?: Prisma.MessageCreateManyReplyToInputEnvelope
+  connect?: Prisma.MessageWhereUniqueInput | Prisma.MessageWhereUniqueInput[]
+}
+
+export type MessageUncheckedCreateNestedManyWithoutReplyToInput = {
+  create?: Prisma.XOR<Prisma.MessageCreateWithoutReplyToInput, Prisma.MessageUncheckedCreateWithoutReplyToInput> | Prisma.MessageCreateWithoutReplyToInput[] | Prisma.MessageUncheckedCreateWithoutReplyToInput[]
+  connectOrCreate?: Prisma.MessageCreateOrConnectWithoutReplyToInput | Prisma.MessageCreateOrConnectWithoutReplyToInput[]
+  createMany?: Prisma.MessageCreateManyReplyToInputEnvelope
+  connect?: Prisma.MessageWhereUniqueInput | Prisma.MessageWhereUniqueInput[]
+}
+
 export type EnumMessageTypeFieldUpdateOperationsInput = {
   set?: $Enums.MessageType
 }
@@ -693,6 +833,58 @@ export type NullableBoolFieldUpdateOperationsInput = {
   set?: boolean | null
 }
 
+export type MessageUpdateOneWithoutRepliesNestedInput = {
+  create?: Prisma.XOR<Prisma.MessageCreateWithoutRepliesInput, Prisma.MessageUncheckedCreateWithoutRepliesInput>
+  connectOrCreate?: Prisma.MessageCreateOrConnectWithoutRepliesInput
+  upsert?: Prisma.MessageUpsertWithoutRepliesInput
+  disconnect?: Prisma.MessageWhereInput | boolean
+  delete?: Prisma.MessageWhereInput | boolean
+  connect?: Prisma.MessageWhereUniqueInput
+  update?: Prisma.XOR<Prisma.XOR<Prisma.MessageUpdateToOneWithWhereWithoutRepliesInput, Prisma.MessageUpdateWithoutRepliesInput>, Prisma.MessageUncheckedUpdateWithoutRepliesInput>
+}
+
+export type MessageUpdateManyWithoutReplyToNestedInput = {
+  create?: Prisma.XOR<Prisma.MessageCreateWithoutReplyToInput, Prisma.MessageUncheckedCreateWithoutReplyToInput> | Prisma.MessageCreateWithoutReplyToInput[] | Prisma.MessageUncheckedCreateWithoutReplyToInput[]
+  connectOrCreate?: Prisma.MessageCreateOrConnectWithoutReplyToInput | Prisma.MessageCreateOrConnectWithoutReplyToInput[]
+  upsert?: Prisma.MessageUpsertWithWhereUniqueWithoutReplyToInput | Prisma.MessageUpsertWithWhereUniqueWithoutReplyToInput[]
+  createMany?: Prisma.MessageCreateManyReplyToInputEnvelope
+  set?: Prisma.MessageWhereUniqueInput | Prisma.MessageWhereUniqueInput[]
+  disconnect?: Prisma.MessageWhereUniqueInput | Prisma.MessageWhereUniqueInput[]
+  delete?: Prisma.MessageWhereUniqueInput | Prisma.MessageWhereUniqueInput[]
+  connect?: Prisma.MessageWhereUniqueInput | Prisma.MessageWhereUniqueInput[]
+  update?: Prisma.MessageUpdateWithWhereUniqueWithoutReplyToInput | Prisma.MessageUpdateWithWhereUniqueWithoutReplyToInput[]
+  updateMany?: Prisma.MessageUpdateManyWithWhereWithoutReplyToInput | Prisma.MessageUpdateManyWithWhereWithoutReplyToInput[]
+  deleteMany?: Prisma.MessageScalarWhereInput | Prisma.MessageScalarWhereInput[]
+}
+
+export type MessageUncheckedUpdateManyWithoutReplyToNestedInput = {
+  create?: Prisma.XOR<Prisma.MessageCreateWithoutReplyToInput, Prisma.MessageUncheckedCreateWithoutReplyToInput> | Prisma.MessageCreateWithoutReplyToInput[] | Prisma.MessageUncheckedCreateWithoutReplyToInput[]
+  connectOrCreate?: Prisma.MessageCreateOrConnectWithoutReplyToInput | Prisma.MessageCreateOrConnectWithoutReplyToInput[]
+  upsert?: Prisma.MessageUpsertWithWhereUniqueWithoutReplyToInput | Prisma.MessageUpsertWithWhereUniqueWithoutReplyToInput[]
+  createMany?: Prisma.MessageCreateManyReplyToInputEnvelope
+  set?: Prisma.MessageWhereUniqueInput | Prisma.MessageWhereUniqueInput[]
+  disconnect?: Prisma.MessageWhereUniqueInput | Prisma.MessageWhereUniqueInput[]
+  delete?: Prisma.MessageWhereUniqueInput | Prisma.MessageWhereUniqueInput[]
+  connect?: Prisma.MessageWhereUniqueInput | Prisma.MessageWhereUniqueInput[]
+  update?: Prisma.MessageUpdateWithWhereUniqueWithoutReplyToInput | Prisma.MessageUpdateWithWhereUniqueWithoutReplyToInput[]
+  updateMany?: Prisma.MessageUpdateManyWithWhereWithoutReplyToInput | Prisma.MessageUpdateManyWithWhereWithoutReplyToInput[]
+  deleteMany?: Prisma.MessageScalarWhereInput | Prisma.MessageScalarWhereInput[]
+}
+
+export type MessageCreateNestedOneWithoutReactionsInput = {
+  create?: Prisma.XOR<Prisma.MessageCreateWithoutReactionsInput, Prisma.MessageUncheckedCreateWithoutReactionsInput>
+  connectOrCreate?: Prisma.MessageCreateOrConnectWithoutReactionsInput
+  connect?: Prisma.MessageWhereUniqueInput
+}
+
+export type MessageUpdateOneRequiredWithoutReactionsNestedInput = {
+  create?: Prisma.XOR<Prisma.MessageCreateWithoutReactionsInput, Prisma.MessageUncheckedCreateWithoutReactionsInput>
+  connectOrCreate?: Prisma.MessageCreateOrConnectWithoutReactionsInput
+  upsert?: Prisma.MessageUpsertWithoutReactionsInput
+  connect?: Prisma.MessageWhereUniqueInput
+  update?: Prisma.XOR<Prisma.XOR<Prisma.MessageUpdateToOneWithWhereWithoutReactionsInput, Prisma.MessageUpdateWithoutReactionsInput>, Prisma.MessageUncheckedUpdateWithoutReactionsInput>
+}
+
 export type MessageCreateWithoutSenderInput = {
   id?: string
   content: string
@@ -707,7 +899,13 @@ export type MessageCreateWithoutSenderInput = {
   mediaSize?: number | null
   legacyReceiverId?: string | null
   legacyRead?: boolean | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
   chat: Prisma.ChatCreateNestedOneWithoutMessagesInput
+  replyTo?: Prisma.MessageCreateNestedOneWithoutRepliesInput
+  replies?: Prisma.MessageCreateNestedManyWithoutReplyToInput
+  reactions?: Prisma.MessageReactionCreateNestedManyWithoutMessageInput
 }
 
 export type MessageUncheckedCreateWithoutSenderInput = {
@@ -725,6 +923,12 @@ export type MessageUncheckedCreateWithoutSenderInput = {
   mediaSize?: number | null
   legacyReceiverId?: string | null
   legacyRead?: boolean | null
+  replyToId?: string | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
+  replies?: Prisma.MessageUncheckedCreateNestedManyWithoutReplyToInput
+  reactions?: Prisma.MessageReactionUncheckedCreateNestedManyWithoutMessageInput
 }
 
 export type MessageCreateOrConnectWithoutSenderInput = {
@@ -772,6 +976,10 @@ export type MessageScalarWhereInput = {
   mediaSize?: Prisma.IntNullableFilter<"Message"> | number | null
   legacyReceiverId?: Prisma.StringNullableFilter<"Message"> | string | null
   legacyRead?: Prisma.BoolNullableFilter<"Message"> | boolean | null
+  replyToId?: Prisma.StringNullableFilter<"Message"> | string | null
+  editedAt?: Prisma.DateTimeNullableFilter<"Message"> | Date | string | null
+  deletedAt?: Prisma.DateTimeNullableFilter<"Message"> | Date | string | null
+  revision?: Prisma.IntFilter<"Message"> | number
 }
 
 export type MessageCreateWithoutChatInput = {
@@ -788,7 +996,13 @@ export type MessageCreateWithoutChatInput = {
   mediaSize?: number | null
   legacyReceiverId?: string | null
   legacyRead?: boolean | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
   sender: Prisma.UserCreateNestedOneWithoutSentMessagesInput
+  replyTo?: Prisma.MessageCreateNestedOneWithoutRepliesInput
+  replies?: Prisma.MessageCreateNestedManyWithoutReplyToInput
+  reactions?: Prisma.MessageReactionCreateNestedManyWithoutMessageInput
 }
 
 export type MessageUncheckedCreateWithoutChatInput = {
@@ -806,6 +1020,12 @@ export type MessageUncheckedCreateWithoutChatInput = {
   mediaSize?: number | null
   legacyReceiverId?: string | null
   legacyRead?: boolean | null
+  replyToId?: string | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
+  replies?: Prisma.MessageUncheckedCreateNestedManyWithoutReplyToInput
+  reactions?: Prisma.MessageReactionUncheckedCreateNestedManyWithoutMessageInput
 }
 
 export type MessageCreateOrConnectWithoutChatInput = {
@@ -834,6 +1054,294 @@ export type MessageUpdateManyWithWhereWithoutChatInput = {
   data: Prisma.XOR<Prisma.MessageUpdateManyMutationInput, Prisma.MessageUncheckedUpdateManyWithoutChatInput>
 }
 
+export type MessageCreateWithoutRepliesInput = {
+  id?: string
+  content: string
+  createdAt?: Date | string
+  updatedAt?: Date | string
+  type?: $Enums.MessageType
+  status?: $Enums.MessageStatus
+  clientMessageId?: string | null
+  mediaUrl?: string | null
+  mediaPublicId?: string | null
+  mediaMimeType?: string | null
+  mediaSize?: number | null
+  legacyReceiverId?: string | null
+  legacyRead?: boolean | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
+  chat: Prisma.ChatCreateNestedOneWithoutMessagesInput
+  sender: Prisma.UserCreateNestedOneWithoutSentMessagesInput
+  replyTo?: Prisma.MessageCreateNestedOneWithoutRepliesInput
+  reactions?: Prisma.MessageReactionCreateNestedManyWithoutMessageInput
+}
+
+export type MessageUncheckedCreateWithoutRepliesInput = {
+  id?: string
+  content: string
+  createdAt?: Date | string
+  updatedAt?: Date | string
+  senderId: string
+  chatId: string
+  type?: $Enums.MessageType
+  status?: $Enums.MessageStatus
+  clientMessageId?: string | null
+  mediaUrl?: string | null
+  mediaPublicId?: string | null
+  mediaMimeType?: string | null
+  mediaSize?: number | null
+  legacyReceiverId?: string | null
+  legacyRead?: boolean | null
+  replyToId?: string | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
+  reactions?: Prisma.MessageReactionUncheckedCreateNestedManyWithoutMessageInput
+}
+
+export type MessageCreateOrConnectWithoutRepliesInput = {
+  where: Prisma.MessageWhereUniqueInput
+  create: Prisma.XOR<Prisma.MessageCreateWithoutRepliesInput, Prisma.MessageUncheckedCreateWithoutRepliesInput>
+}
+
+export type MessageCreateWithoutReplyToInput = {
+  id?: string
+  content: string
+  createdAt?: Date | string
+  updatedAt?: Date | string
+  type?: $Enums.MessageType
+  status?: $Enums.MessageStatus
+  clientMessageId?: string | null
+  mediaUrl?: string | null
+  mediaPublicId?: string | null
+  mediaMimeType?: string | null
+  mediaSize?: number | null
+  legacyReceiverId?: string | null
+  legacyRead?: boolean | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
+  chat: Prisma.ChatCreateNestedOneWithoutMessagesInput
+  sender: Prisma.UserCreateNestedOneWithoutSentMessagesInput
+  replies?: Prisma.MessageCreateNestedManyWithoutReplyToInput
+  reactions?: Prisma.MessageReactionCreateNestedManyWithoutMessageInput
+}
+
+export type MessageUncheckedCreateWithoutReplyToInput = {
+  id?: string
+  content: string
+  createdAt?: Date | string
+  updatedAt?: Date | string
+  senderId: string
+  chatId: string
+  type?: $Enums.MessageType
+  status?: $Enums.MessageStatus
+  clientMessageId?: string | null
+  mediaUrl?: string | null
+  mediaPublicId?: string | null
+  mediaMimeType?: string | null
+  mediaSize?: number | null
+  legacyReceiverId?: string | null
+  legacyRead?: boolean | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
+  replies?: Prisma.MessageUncheckedCreateNestedManyWithoutReplyToInput
+  reactions?: Prisma.MessageReactionUncheckedCreateNestedManyWithoutMessageInput
+}
+
+export type MessageCreateOrConnectWithoutReplyToInput = {
+  where: Prisma.MessageWhereUniqueInput
+  create: Prisma.XOR<Prisma.MessageCreateWithoutReplyToInput, Prisma.MessageUncheckedCreateWithoutReplyToInput>
+}
+
+export type MessageCreateManyReplyToInputEnvelope = {
+  data: Prisma.MessageCreateManyReplyToInput | Prisma.MessageCreateManyReplyToInput[]
+  skipDuplicates?: boolean
+}
+
+export type MessageUpsertWithoutRepliesInput = {
+  update: Prisma.XOR<Prisma.MessageUpdateWithoutRepliesInput, Prisma.MessageUncheckedUpdateWithoutRepliesInput>
+  create: Prisma.XOR<Prisma.MessageCreateWithoutRepliesInput, Prisma.MessageUncheckedCreateWithoutRepliesInput>
+  where?: Prisma.MessageWhereInput
+}
+
+export type MessageUpdateToOneWithWhereWithoutRepliesInput = {
+  where?: Prisma.MessageWhereInput
+  data: Prisma.XOR<Prisma.MessageUpdateWithoutRepliesInput, Prisma.MessageUncheckedUpdateWithoutRepliesInput>
+}
+
+export type MessageUpdateWithoutRepliesInput = {
+  id?: Prisma.StringFieldUpdateOperationsInput | string
+  content?: Prisma.StringFieldUpdateOperationsInput | string
+  createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  type?: Prisma.EnumMessageTypeFieldUpdateOperationsInput | $Enums.MessageType
+  status?: Prisma.EnumMessageStatusFieldUpdateOperationsInput | $Enums.MessageStatus
+  clientMessageId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaUrl?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaPublicId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaMimeType?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
+  legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
+  chat?: Prisma.ChatUpdateOneRequiredWithoutMessagesNestedInput
+  sender?: Prisma.UserUpdateOneRequiredWithoutSentMessagesNestedInput
+  replyTo?: Prisma.MessageUpdateOneWithoutRepliesNestedInput
+  reactions?: Prisma.MessageReactionUpdateManyWithoutMessageNestedInput
+}
+
+export type MessageUncheckedUpdateWithoutRepliesInput = {
+  id?: Prisma.StringFieldUpdateOperationsInput | string
+  content?: Prisma.StringFieldUpdateOperationsInput | string
+  createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  senderId?: Prisma.StringFieldUpdateOperationsInput | string
+  chatId?: Prisma.StringFieldUpdateOperationsInput | string
+  type?: Prisma.EnumMessageTypeFieldUpdateOperationsInput | $Enums.MessageType
+  status?: Prisma.EnumMessageStatusFieldUpdateOperationsInput | $Enums.MessageStatus
+  clientMessageId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaUrl?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaPublicId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaMimeType?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
+  legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  replyToId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
+  reactions?: Prisma.MessageReactionUncheckedUpdateManyWithoutMessageNestedInput
+}
+
+export type MessageUpsertWithWhereUniqueWithoutReplyToInput = {
+  where: Prisma.MessageWhereUniqueInput
+  update: Prisma.XOR<Prisma.MessageUpdateWithoutReplyToInput, Prisma.MessageUncheckedUpdateWithoutReplyToInput>
+  create: Prisma.XOR<Prisma.MessageCreateWithoutReplyToInput, Prisma.MessageUncheckedCreateWithoutReplyToInput>
+}
+
+export type MessageUpdateWithWhereUniqueWithoutReplyToInput = {
+  where: Prisma.MessageWhereUniqueInput
+  data: Prisma.XOR<Prisma.MessageUpdateWithoutReplyToInput, Prisma.MessageUncheckedUpdateWithoutReplyToInput>
+}
+
+export type MessageUpdateManyWithWhereWithoutReplyToInput = {
+  where: Prisma.MessageScalarWhereInput
+  data: Prisma.XOR<Prisma.MessageUpdateManyMutationInput, Prisma.MessageUncheckedUpdateManyWithoutReplyToInput>
+}
+
+export type MessageCreateWithoutReactionsInput = {
+  id?: string
+  content: string
+  createdAt?: Date | string
+  updatedAt?: Date | string
+  type?: $Enums.MessageType
+  status?: $Enums.MessageStatus
+  clientMessageId?: string | null
+  mediaUrl?: string | null
+  mediaPublicId?: string | null
+  mediaMimeType?: string | null
+  mediaSize?: number | null
+  legacyReceiverId?: string | null
+  legacyRead?: boolean | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
+  chat: Prisma.ChatCreateNestedOneWithoutMessagesInput
+  sender: Prisma.UserCreateNestedOneWithoutSentMessagesInput
+  replyTo?: Prisma.MessageCreateNestedOneWithoutRepliesInput
+  replies?: Prisma.MessageCreateNestedManyWithoutReplyToInput
+}
+
+export type MessageUncheckedCreateWithoutReactionsInput = {
+  id?: string
+  content: string
+  createdAt?: Date | string
+  updatedAt?: Date | string
+  senderId: string
+  chatId: string
+  type?: $Enums.MessageType
+  status?: $Enums.MessageStatus
+  clientMessageId?: string | null
+  mediaUrl?: string | null
+  mediaPublicId?: string | null
+  mediaMimeType?: string | null
+  mediaSize?: number | null
+  legacyReceiverId?: string | null
+  legacyRead?: boolean | null
+  replyToId?: string | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
+  replies?: Prisma.MessageUncheckedCreateNestedManyWithoutReplyToInput
+}
+
+export type MessageCreateOrConnectWithoutReactionsInput = {
+  where: Prisma.MessageWhereUniqueInput
+  create: Prisma.XOR<Prisma.MessageCreateWithoutReactionsInput, Prisma.MessageUncheckedCreateWithoutReactionsInput>
+}
+
+export type MessageUpsertWithoutReactionsInput = {
+  update: Prisma.XOR<Prisma.MessageUpdateWithoutReactionsInput, Prisma.MessageUncheckedUpdateWithoutReactionsInput>
+  create: Prisma.XOR<Prisma.MessageCreateWithoutReactionsInput, Prisma.MessageUncheckedCreateWithoutReactionsInput>
+  where?: Prisma.MessageWhereInput
+}
+
+export type MessageUpdateToOneWithWhereWithoutReactionsInput = {
+  where?: Prisma.MessageWhereInput
+  data: Prisma.XOR<Prisma.MessageUpdateWithoutReactionsInput, Prisma.MessageUncheckedUpdateWithoutReactionsInput>
+}
+
+export type MessageUpdateWithoutReactionsInput = {
+  id?: Prisma.StringFieldUpdateOperationsInput | string
+  content?: Prisma.StringFieldUpdateOperationsInput | string
+  createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  type?: Prisma.EnumMessageTypeFieldUpdateOperationsInput | $Enums.MessageType
+  status?: Prisma.EnumMessageStatusFieldUpdateOperationsInput | $Enums.MessageStatus
+  clientMessageId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaUrl?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaPublicId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaMimeType?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
+  legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
+  chat?: Prisma.ChatUpdateOneRequiredWithoutMessagesNestedInput
+  sender?: Prisma.UserUpdateOneRequiredWithoutSentMessagesNestedInput
+  replyTo?: Prisma.MessageUpdateOneWithoutRepliesNestedInput
+  replies?: Prisma.MessageUpdateManyWithoutReplyToNestedInput
+}
+
+export type MessageUncheckedUpdateWithoutReactionsInput = {
+  id?: Prisma.StringFieldUpdateOperationsInput | string
+  content?: Prisma.StringFieldUpdateOperationsInput | string
+  createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  senderId?: Prisma.StringFieldUpdateOperationsInput | string
+  chatId?: Prisma.StringFieldUpdateOperationsInput | string
+  type?: Prisma.EnumMessageTypeFieldUpdateOperationsInput | $Enums.MessageType
+  status?: Prisma.EnumMessageStatusFieldUpdateOperationsInput | $Enums.MessageStatus
+  clientMessageId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaUrl?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaPublicId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaMimeType?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
+  legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  replyToId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
+  replies?: Prisma.MessageUncheckedUpdateManyWithoutReplyToNestedInput
+}
+
 export type MessageCreateManySenderInput = {
   id?: string
   content: string
@@ -849,6 +1357,10 @@ export type MessageCreateManySenderInput = {
   mediaSize?: number | null
   legacyReceiverId?: string | null
   legacyRead?: boolean | null
+  replyToId?: string | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
 }
 
 export type MessageUpdateWithoutSenderInput = {
@@ -865,7 +1377,13 @@ export type MessageUpdateWithoutSenderInput = {
   mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
   chat?: Prisma.ChatUpdateOneRequiredWithoutMessagesNestedInput
+  replyTo?: Prisma.MessageUpdateOneWithoutRepliesNestedInput
+  replies?: Prisma.MessageUpdateManyWithoutReplyToNestedInput
+  reactions?: Prisma.MessageReactionUpdateManyWithoutMessageNestedInput
 }
 
 export type MessageUncheckedUpdateWithoutSenderInput = {
@@ -883,6 +1401,12 @@ export type MessageUncheckedUpdateWithoutSenderInput = {
   mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  replyToId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
+  replies?: Prisma.MessageUncheckedUpdateManyWithoutReplyToNestedInput
+  reactions?: Prisma.MessageReactionUncheckedUpdateManyWithoutMessageNestedInput
 }
 
 export type MessageUncheckedUpdateManyWithoutSenderInput = {
@@ -900,6 +1424,10 @@ export type MessageUncheckedUpdateManyWithoutSenderInput = {
   mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  replyToId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
 }
 
 export type MessageCreateManyChatInput = {
@@ -917,6 +1445,10 @@ export type MessageCreateManyChatInput = {
   mediaSize?: number | null
   legacyReceiverId?: string | null
   legacyRead?: boolean | null
+  replyToId?: string | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
 }
 
 export type MessageUpdateWithoutChatInput = {
@@ -933,7 +1465,13 @@ export type MessageUpdateWithoutChatInput = {
   mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
   sender?: Prisma.UserUpdateOneRequiredWithoutSentMessagesNestedInput
+  replyTo?: Prisma.MessageUpdateOneWithoutRepliesNestedInput
+  replies?: Prisma.MessageUpdateManyWithoutReplyToNestedInput
+  reactions?: Prisma.MessageReactionUpdateManyWithoutMessageNestedInput
 }
 
 export type MessageUncheckedUpdateWithoutChatInput = {
@@ -951,6 +1489,12 @@ export type MessageUncheckedUpdateWithoutChatInput = {
   mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  replyToId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
+  replies?: Prisma.MessageUncheckedUpdateManyWithoutReplyToNestedInput
+  reactions?: Prisma.MessageReactionUncheckedUpdateManyWithoutMessageNestedInput
 }
 
 export type MessageUncheckedUpdateManyWithoutChatInput = {
@@ -968,8 +1512,138 @@ export type MessageUncheckedUpdateManyWithoutChatInput = {
   mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
   legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  replyToId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
 }
 
+export type MessageCreateManyReplyToInput = {
+  id?: string
+  content: string
+  createdAt?: Date | string
+  updatedAt?: Date | string
+  senderId: string
+  chatId: string
+  type?: $Enums.MessageType
+  status?: $Enums.MessageStatus
+  clientMessageId?: string | null
+  mediaUrl?: string | null
+  mediaPublicId?: string | null
+  mediaMimeType?: string | null
+  mediaSize?: number | null
+  legacyReceiverId?: string | null
+  legacyRead?: boolean | null
+  editedAt?: Date | string | null
+  deletedAt?: Date | string | null
+  revision?: number
+}
+
+export type MessageUpdateWithoutReplyToInput = {
+  id?: Prisma.StringFieldUpdateOperationsInput | string
+  content?: Prisma.StringFieldUpdateOperationsInput | string
+  createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  type?: Prisma.EnumMessageTypeFieldUpdateOperationsInput | $Enums.MessageType
+  status?: Prisma.EnumMessageStatusFieldUpdateOperationsInput | $Enums.MessageStatus
+  clientMessageId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaUrl?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaPublicId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaMimeType?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
+  legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
+  chat?: Prisma.ChatUpdateOneRequiredWithoutMessagesNestedInput
+  sender?: Prisma.UserUpdateOneRequiredWithoutSentMessagesNestedInput
+  replies?: Prisma.MessageUpdateManyWithoutReplyToNestedInput
+  reactions?: Prisma.MessageReactionUpdateManyWithoutMessageNestedInput
+}
+
+export type MessageUncheckedUpdateWithoutReplyToInput = {
+  id?: Prisma.StringFieldUpdateOperationsInput | string
+  content?: Prisma.StringFieldUpdateOperationsInput | string
+  createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  senderId?: Prisma.StringFieldUpdateOperationsInput | string
+  chatId?: Prisma.StringFieldUpdateOperationsInput | string
+  type?: Prisma.EnumMessageTypeFieldUpdateOperationsInput | $Enums.MessageType
+  status?: Prisma.EnumMessageStatusFieldUpdateOperationsInput | $Enums.MessageStatus
+  clientMessageId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaUrl?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaPublicId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaMimeType?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
+  legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
+  replies?: Prisma.MessageUncheckedUpdateManyWithoutReplyToNestedInput
+  reactions?: Prisma.MessageReactionUncheckedUpdateManyWithoutMessageNestedInput
+}
+
+export type MessageUncheckedUpdateManyWithoutReplyToInput = {
+  id?: Prisma.StringFieldUpdateOperationsInput | string
+  content?: Prisma.StringFieldUpdateOperationsInput | string
+  createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  senderId?: Prisma.StringFieldUpdateOperationsInput | string
+  chatId?: Prisma.StringFieldUpdateOperationsInput | string
+  type?: Prisma.EnumMessageTypeFieldUpdateOperationsInput | $Enums.MessageType
+  status?: Prisma.EnumMessageStatusFieldUpdateOperationsInput | $Enums.MessageStatus
+  clientMessageId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaUrl?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaPublicId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaMimeType?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  mediaSize?: Prisma.NullableIntFieldUpdateOperationsInput | number | null
+  legacyReceiverId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  legacyRead?: Prisma.NullableBoolFieldUpdateOperationsInput | boolean | null
+  editedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  deletedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  revision?: Prisma.IntFieldUpdateOperationsInput | number
+}
+
+
+/**
+ * Count Type MessageCountOutputType
+ */
+
+export type MessageCountOutputType = {
+  replies: number
+  reactions: number
+}
+
+export type MessageCountOutputTypeSelect<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
+  replies?: boolean | MessageCountOutputTypeCountRepliesArgs
+  reactions?: boolean | MessageCountOutputTypeCountReactionsArgs
+}
+
+/**
+ * MessageCountOutputType without action
+ */
+export type MessageCountOutputTypeDefaultArgs<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
+  /**
+   * Select specific fields to fetch from the MessageCountOutputType
+   */
+  select?: Prisma.MessageCountOutputTypeSelect<ExtArgs> | null
+}
+
+/**
+ * MessageCountOutputType without action
+ */
+export type MessageCountOutputTypeCountRepliesArgs<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
+  where?: Prisma.MessageWhereInput
+}
+
+/**
+ * MessageCountOutputType without action
+ */
+export type MessageCountOutputTypeCountReactionsArgs<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
+  where?: Prisma.MessageReactionWhereInput
+}
 
 
 export type MessageSelect<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetSelect<{
@@ -988,8 +1662,16 @@ export type MessageSelect<ExtArgs extends runtime.Types.Extensions.InternalArgs 
   mediaSize?: boolean
   legacyReceiverId?: boolean
   legacyRead?: boolean
+  replyToId?: boolean
+  editedAt?: boolean
+  deletedAt?: boolean
+  revision?: boolean
   chat?: boolean | Prisma.ChatDefaultArgs<ExtArgs>
   sender?: boolean | Prisma.UserDefaultArgs<ExtArgs>
+  replyTo?: boolean | Prisma.Message$replyToArgs<ExtArgs>
+  replies?: boolean | Prisma.Message$repliesArgs<ExtArgs>
+  reactions?: boolean | Prisma.Message$reactionsArgs<ExtArgs>
+  _count?: boolean | Prisma.MessageCountOutputTypeDefaultArgs<ExtArgs>
 }, ExtArgs["result"]["message"]>
 
 export type MessageSelectCreateManyAndReturn<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetSelect<{
@@ -1008,8 +1690,13 @@ export type MessageSelectCreateManyAndReturn<ExtArgs extends runtime.Types.Exten
   mediaSize?: boolean
   legacyReceiverId?: boolean
   legacyRead?: boolean
+  replyToId?: boolean
+  editedAt?: boolean
+  deletedAt?: boolean
+  revision?: boolean
   chat?: boolean | Prisma.ChatDefaultArgs<ExtArgs>
   sender?: boolean | Prisma.UserDefaultArgs<ExtArgs>
+  replyTo?: boolean | Prisma.Message$replyToArgs<ExtArgs>
 }, ExtArgs["result"]["message"]>
 
 export type MessageSelectUpdateManyAndReturn<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetSelect<{
@@ -1028,8 +1715,13 @@ export type MessageSelectUpdateManyAndReturn<ExtArgs extends runtime.Types.Exten
   mediaSize?: boolean
   legacyReceiverId?: boolean
   legacyRead?: boolean
+  replyToId?: boolean
+  editedAt?: boolean
+  deletedAt?: boolean
+  revision?: boolean
   chat?: boolean | Prisma.ChatDefaultArgs<ExtArgs>
   sender?: boolean | Prisma.UserDefaultArgs<ExtArgs>
+  replyTo?: boolean | Prisma.Message$replyToArgs<ExtArgs>
 }, ExtArgs["result"]["message"]>
 
 export type MessageSelectScalar = {
@@ -1048,20 +1740,30 @@ export type MessageSelectScalar = {
   mediaSize?: boolean
   legacyReceiverId?: boolean
   legacyRead?: boolean
+  replyToId?: boolean
+  editedAt?: boolean
+  deletedAt?: boolean
+  revision?: boolean
 }
 
-export type MessageOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "content" | "createdAt" | "updatedAt" | "senderId" | "chatId" | "type" | "status" | "clientMessageId" | "mediaUrl" | "mediaPublicId" | "mediaMimeType" | "mediaSize" | "legacyReceiverId" | "legacyRead", ExtArgs["result"]["message"]>
+export type MessageOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "content" | "createdAt" | "updatedAt" | "senderId" | "chatId" | "type" | "status" | "clientMessageId" | "mediaUrl" | "mediaPublicId" | "mediaMimeType" | "mediaSize" | "legacyReceiverId" | "legacyRead" | "replyToId" | "editedAt" | "deletedAt" | "revision", ExtArgs["result"]["message"]>
 export type MessageInclude<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
   chat?: boolean | Prisma.ChatDefaultArgs<ExtArgs>
   sender?: boolean | Prisma.UserDefaultArgs<ExtArgs>
+  replyTo?: boolean | Prisma.Message$replyToArgs<ExtArgs>
+  replies?: boolean | Prisma.Message$repliesArgs<ExtArgs>
+  reactions?: boolean | Prisma.Message$reactionsArgs<ExtArgs>
+  _count?: boolean | Prisma.MessageCountOutputTypeDefaultArgs<ExtArgs>
 }
 export type MessageIncludeCreateManyAndReturn<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
   chat?: boolean | Prisma.ChatDefaultArgs<ExtArgs>
   sender?: boolean | Prisma.UserDefaultArgs<ExtArgs>
+  replyTo?: boolean | Prisma.Message$replyToArgs<ExtArgs>
 }
 export type MessageIncludeUpdateManyAndReturn<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
   chat?: boolean | Prisma.ChatDefaultArgs<ExtArgs>
   sender?: boolean | Prisma.UserDefaultArgs<ExtArgs>
+  replyTo?: boolean | Prisma.Message$replyToArgs<ExtArgs>
 }
 
 export type $MessagePayload<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
@@ -1069,6 +1771,9 @@ export type $MessagePayload<ExtArgs extends runtime.Types.Extensions.InternalArg
   objects: {
     chat: Prisma.$ChatPayload<ExtArgs>
     sender: Prisma.$UserPayload<ExtArgs>
+    replyTo: Prisma.$MessagePayload<ExtArgs> | null
+    replies: Prisma.$MessagePayload<ExtArgs>[]
+    reactions: Prisma.$MessageReactionPayload<ExtArgs>[]
   }
   scalars: runtime.Types.Extensions.GetPayloadResult<{
     id: string
@@ -1086,6 +1791,13 @@ export type $MessagePayload<ExtArgs extends runtime.Types.Extensions.InternalArg
     mediaSize: number | null
     legacyReceiverId: string | null
     legacyRead: boolean | null
+    replyToId: string | null
+    editedAt: Date | null
+    deletedAt: Date | null
+    /**
+     * Goes up with every edit, deletion and reaction, so a device can ignore an older copy.
+     */
+    revision: number
   }, ExtArgs["result"]["message"]>
   composites: {}
 }
@@ -1482,6 +2194,9 @@ export interface Prisma__MessageClient<T, Null = never, ExtArgs extends runtime.
   readonly [Symbol.toStringTag]: "PrismaPromise"
   chat<T extends Prisma.ChatDefaultArgs<ExtArgs> = {}>(args?: Prisma.Subset<T, Prisma.ChatDefaultArgs<ExtArgs>>): Prisma.Prisma__ChatClient<runtime.Types.Result.GetResult<Prisma.$ChatPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions> | Null, Null, ExtArgs, GlobalOmitOptions>
   sender<T extends Prisma.UserDefaultArgs<ExtArgs> = {}>(args?: Prisma.Subset<T, Prisma.UserDefaultArgs<ExtArgs>>): Prisma.Prisma__UserClient<runtime.Types.Result.GetResult<Prisma.$UserPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions> | Null, Null, ExtArgs, GlobalOmitOptions>
+  replyTo<T extends Prisma.Message$replyToArgs<ExtArgs> = {}>(args?: Prisma.Subset<T, Prisma.Message$replyToArgs<ExtArgs>>): Prisma.Prisma__MessageClient<runtime.Types.Result.GetResult<Prisma.$MessagePayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+  replies<T extends Prisma.Message$repliesArgs<ExtArgs> = {}>(args?: Prisma.Subset<T, Prisma.Message$repliesArgs<ExtArgs>>): Prisma.PrismaPromise<runtime.Types.Result.GetResult<Prisma.$MessagePayload<ExtArgs>, T, "findMany", GlobalOmitOptions> | Null>
+  reactions<T extends Prisma.Message$reactionsArgs<ExtArgs> = {}>(args?: Prisma.Subset<T, Prisma.Message$reactionsArgs<ExtArgs>>): Prisma.PrismaPromise<runtime.Types.Result.GetResult<Prisma.$MessageReactionPayload<ExtArgs>, T, "findMany", GlobalOmitOptions> | Null>
   /**
    * Attaches callbacks for the resolution and/or rejection of the Promise.
    * @param onfulfilled The callback to execute when the Promise is resolved.
@@ -1526,6 +2241,10 @@ export interface MessageFieldRefs {
   readonly mediaSize: Prisma.FieldRef<"Message", 'Int'>
   readonly legacyReceiverId: Prisma.FieldRef<"Message", 'String'>
   readonly legacyRead: Prisma.FieldRef<"Message", 'Boolean'>
+  readonly replyToId: Prisma.FieldRef<"Message", 'String'>
+  readonly editedAt: Prisma.FieldRef<"Message", 'DateTime'>
+  readonly deletedAt: Prisma.FieldRef<"Message", 'DateTime'>
+  readonly revision: Prisma.FieldRef<"Message", 'Int'>
 }
     
 
@@ -1924,6 +2643,73 @@ export type MessageDeleteManyArgs<ExtArgs extends runtime.Types.Extensions.Inter
    * Limit how many Messages to delete.
    */
   limit?: number
+}
+
+/**
+ * Message.replyTo
+ */
+export type Message$replyToArgs<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
+  /**
+   * Select specific fields to fetch from the Message
+   */
+  select?: Prisma.MessageSelect<ExtArgs> | null
+  /**
+   * Omit specific fields from the Message
+   */
+  omit?: Prisma.MessageOmit<ExtArgs> | null
+  /**
+   * Choose, which related nodes to fetch as well
+   */
+  include?: Prisma.MessageInclude<ExtArgs> | null
+  where?: Prisma.MessageWhereInput
+}
+
+/**
+ * Message.replies
+ */
+export type Message$repliesArgs<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
+  /**
+   * Select specific fields to fetch from the Message
+   */
+  select?: Prisma.MessageSelect<ExtArgs> | null
+  /**
+   * Omit specific fields from the Message
+   */
+  omit?: Prisma.MessageOmit<ExtArgs> | null
+  /**
+   * Choose, which related nodes to fetch as well
+   */
+  include?: Prisma.MessageInclude<ExtArgs> | null
+  where?: Prisma.MessageWhereInput
+  orderBy?: Prisma.MessageOrderByWithRelationInput | Prisma.MessageOrderByWithRelationInput[]
+  cursor?: Prisma.MessageWhereUniqueInput
+  take?: number
+  skip?: number
+  distinct?: Prisma.MessageScalarFieldEnum | Prisma.MessageScalarFieldEnum[]
+}
+
+/**
+ * Message.reactions
+ */
+export type Message$reactionsArgs<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
+  /**
+   * Select specific fields to fetch from the MessageReaction
+   */
+  select?: Prisma.MessageReactionSelect<ExtArgs> | null
+  /**
+   * Omit specific fields from the MessageReaction
+   */
+  omit?: Prisma.MessageReactionOmit<ExtArgs> | null
+  /**
+   * Choose, which related nodes to fetch as well
+   */
+  include?: Prisma.MessageReactionInclude<ExtArgs> | null
+  where?: Prisma.MessageReactionWhereInput
+  orderBy?: Prisma.MessageReactionOrderByWithRelationInput | Prisma.MessageReactionOrderByWithRelationInput[]
+  cursor?: Prisma.MessageReactionWhereUniqueInput
+  take?: number
+  skip?: number
+  distinct?: Prisma.MessageReactionScalarFieldEnum | Prisma.MessageReactionScalarFieldEnum[]
 }
 
 /**

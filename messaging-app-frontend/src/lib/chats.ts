@@ -2,6 +2,7 @@ import type { Chat, Message, User, UsersMap } from "../types";
 
 export const previewText = (message: Message | null) => {
   if (!message) return "No messages yet";
+  if (message.ext?.deleted) return "Message deleted";
   if (message.type === "IMAGE") return "Sent an image";
   return message.content;
 };

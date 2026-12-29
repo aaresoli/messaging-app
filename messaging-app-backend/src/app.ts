@@ -11,6 +11,7 @@ import { errorHandler, notFoundHandler } from "./errors.js";
 import { compressJsonMiddleware } from "./middleware/compress.js";
 import { authRouter } from "./routes/auth.routes.js";
 import { chatRouter } from "./routes/chat.routes.js";
+import { messageActionsRouter } from "./routes/messageActions.routes.js";
 import { searchRouter } from "./routes/search.routes.js";
 import { userRouter } from "./routes/user.routes.js";
 
@@ -122,6 +123,7 @@ export const createApp = () => {
   app.use("/api/auth", authRouter);
   app.use("/api", searchRouter);
   app.use("/api", chatRouter);
+  app.use("/api", messageActionsRouter);
   app.use("/api", userRouter);
 
   app.use(notFoundHandler);

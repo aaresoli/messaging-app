@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useChatReadMap, useSocketActions } from "../../contexts/SocketProvider";
 import { apiFetch } from "../../lib/api";
+import {
+  canEdit,
+  deleteMessage,
+  setReaction,
+  type ComposerTarget,
+} from "../../lib/messageActions";
 import { mergeNewestPage, messagesInOrder } from "../../lib/messagePages";
 import {
   joinWindow,
@@ -9,9 +15,11 @@ import {
   type JumpTarget,
 } from "../../lib/messageWindow";
 import { useInfiniteQuery, useQueryClient } from "../../lib/query";
+import { fullName } from "../../lib/time";
 import { useVirtualizer } from "../../lib/virtual";
 import type { Chat, Message, MessagesPage, User, UsersMap } from "../../types";
 import { ChatHeader } from "./ChatHeader";
+import type { MessageActionHandlers } from "./MessageActions";
 import { MessageBubble } from "./MessageBubble";
 import { MessageComposer } from "./MessageComposer";
 
@@ -218,6 +226,83 @@ export function ChatPane({
     settledJumpRef.current = jump;
   };
 
+  // An edit, a reaction or the reply bar can push the newest message out of sight. Follow it, but only
+  // for someone who was already at the bottom of the newest messages.
+  const bottomRef = useRef({ max: 0, atBottom: false });
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || !isVisible) return;
+    const max = scroll.scrollHeight - scroll.clientHeight;
+    const jumping = jumpShown && settledJumpRef.current !== jump;
+    if (!jumping && bottomRef.current.atBottom && max > bottomRef.current.max) scroll.scrollTop = max;
+    bottomRef.current = { max, atBottom: !jumping && reachesLatest && max - scroll.scrollTop <= 4 };
+  });
+
+  const [target, setTarget] = useState<ComposerTarget | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const messageIndexes = useMemo(
+    () => new Map(messages.map((message, index) => [message.id, index])),
+    [messages],
+  );
+  const getMessage = (id: string): Message | undefined => messages[messageIndexes.get(id) ?? -1];
+  const authorName = (userId: string) =>
+    userId === currentUser.id ? "You" : usersMap[userId] ? fullName(usersMap[userId]) : "Someone";
+
+  // Shows the message as it is now. If someone deletes it meanwhile, there is nothing left to edit.
+  const liveTarget = target && {
+    ...target,
+    message: getMessage(target.message.id) ?? target.message,
+  };
+  const composerTarget =
+    liveTarget?.mode === "edit" && liveTarget.message.ext?.deleted ? null : liveTarget;
+  const clearTarget = useCallback(() => setTarget(null), []);
+
+  const editLast = () => {
+    const message = [...latestMessages].reverse().find((item) => canEdit(item, currentUser.id));
+    if (message) setTarget({ mode: "edit", message });
+  };
+
+  const jumpRef = useRef<(id: string) => void>(() => undefined);
+  useEffect(() => {
+    jumpRef.current = (id) => {
+      const scroll = scrollRef.current;
+      const index = messageIndexes.get(id);
+      if (!scroll || index === undefined) return;
+      scroll.scrollTop = virtualizer.getItemPosition(index).start - scroll.clientHeight / 2;
+      setHighlightedId(id);
+      // Rows that were never on screen have a guessed height, so aim again once they are measured.
+      let tries = 5;
+      const aim = () => {
+        scroll.querySelector(`[data-message-id="${id}"]`)?.scrollIntoView({ block: "center" });
+        if (--tries > 0) requestAnimationFrame(aim);
+      };
+      requestAnimationFrame(aim);
+    };
+  });
+  useEffect(() => {
+    if (!highlightedId) return;
+    const timer = setTimeout(() => setHighlightedId(null), 1600);
+    return () => clearTimeout(timer);
+  }, [highlightedId]);
+
+  const handlers = useMemo<MessageActionHandlers>(() => {
+    const run = (action: Promise<void>) => {
+      setActionError(null);
+      action.catch((error: unknown) =>
+        setActionError(error instanceof Error ? error.message : "Something went wrong"),
+      );
+    };
+    return {
+      onReply: (message) => setTarget({ mode: "reply", message }),
+      onEdit: (message) => setTarget({ mode: "edit", message }),
+      onDelete: (message) => run(deleteMessage(queryClient, chat.id, message.id)),
+      onReact: (message, emoji, active) =>
+        run(setReaction(queryClient, chat.id, message.id, emoji, active)),
+      onJump: (id) => jumpRef.current(id),
+    };
+  }, [chat.id, queryClient]);
+
   const rows = virtualizer.getVirtualItems();
   const hasOlder = startsInWindow ? jumpWindow.hasOlder : messagesQuery.hasNextPage;
   const loadOlderMessages = async () => {
@@ -289,6 +374,7 @@ export function ChatPane({
           {rows.map((row) => {
             const message = messages[row.index];
             const mine = message.senderId === currentUser.id;
+            const replyTo = message.ext?.replyTo;
             const sender =
               message.sender ?? usersMap[message.senderId] ?? undefined;
             const readAt =
@@ -303,7 +389,7 @@ export function ChatPane({
                 key={row.key}
                 data-index={row.index}
                 ref={virtualizer.measureElement}
-                className={`absolute left-0 top-0 flex w-full gap-2 rounded-md py-1 transition-colors duration-700 ${
+                className={`group absolute left-0 top-0 flex w-full gap-2 rounded-md py-1 transition-colors duration-700 ${
                   mine ? "justify-end" : "justify-start"
                 } ${row.index === jumpIndex && fadedJump !== jump ? "bg-fern-soft" : ""}`}
                 style={{ transform: `translateY(${row.start}px)` }}
@@ -313,6 +399,11 @@ export function ChatPane({
                   sender={sender}
                   mine={mine}
                   readAt={readAt}
+                  currentUserId={currentUser.id}
+                  replyAuthor={replyTo ? authorName(replyTo.senderId) : ""}
+                  replyLoaded={Boolean(replyTo && messageIndexes.has(replyTo.id))}
+                  highlighted={highlightedId === message.id}
+                  handlers={handlers}
                 />
               </div>
             );
@@ -342,10 +433,19 @@ export function ChatPane({
         </div>
       )}
 
+      {actionError && (
+        <p role="alert" className="border-t border-line bg-panel px-4 py-2 text-sm text-coral">
+          {actionError}
+        </p>
+      )}
       <MessageComposer
         chatId={chat.id}
         currentUser={currentUser}
         onMessageSent={onMessageSent}
+        target={composerTarget}
+        targetAuthor={composerTarget ? authorName(composerTarget.message.senderId) : ""}
+        onTargetDone={clearTarget}
+        onEditLast={editLast}
       />
     </div>
   );
