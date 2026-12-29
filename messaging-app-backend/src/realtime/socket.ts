@@ -13,6 +13,7 @@ import {
   markChatRead,
   sendMessageFast,
 } from "../services/chat.service.js";
+import type { FormattedMessage } from "../services/formatters.js";
 import {
   W3_ACK_SUBTYPE,
   parser as hybridServerParser,
@@ -448,6 +449,7 @@ export const attachSocketServer = (server: HttpServer) => {
               encodeSendAck(message.id, message.createdAt, message.status, t0Ms),
             );
           }
+          emitMessageExtras(message, [user.id]);
         } catch {
           sendWireAck(socket, ack, W3_ACK_SUBTYPE.MS, [0, "Message failed"]);
         }
@@ -539,6 +541,7 @@ export const attachSocketServer = (server: HttpServer) => {
             createdAt: message.createdAt,
             status: message.status,
           });
+          emitMessageExtras(message, [user.id]);
         } catch {
           reply(ack, { ok: false, message: "Message failed" });
         }
@@ -665,12 +668,36 @@ export const emitMessageCreated = (
   }
 };
 
+/** Stops every open device of these users from hearing or typing in a chat they are no longer in. */
+export const removeFromChatRoom = (userIds: string[], chatId: string) => {
+  if (!io) return;
+  for (const userId of userIds) {
+    for (const socketId of io.sockets.adapter.rooms.get(userRoom(userId)) ?? []) {
+      const target = io.sockets.sockets.get(socketId);
+      if (!target) continue;
+      target.leave(chatRoom(chatId));
+      joinedChats(target).delete(chatId);
+    }
+  }
+};
+
 export type ChatEvent = { type: string; chatId: string; data: unknown };
 
 /** Tells every open device of these users that something in a chat changed. Sent as plain JSON. */
 export const emitChatEvent = (userIds: string[], event: ChatEvent) => {
   if (!io || userIds.length === 0) return;
   io.to(userIds.map(userRoom)).emit(WIRE_EVENT.CHAT_EVENT, event);
+};
+
+export const MESSAGE_CHANGED = "message:changed";
+
+/**
+ * The packed message events and send answers have no room for `ext`, so a message that has one (a reply, or
+ * a repeated send of a message edited or deleted since) is followed by this. Send it after them.
+ */
+export const emitMessageExtras = (message: FormattedMessage, userIds: string[]) => {
+  if (!message.ext || !message.chatId) return;
+  emitChatEvent(userIds, { type: MESSAGE_CHANGED, chatId: message.chatId, data: message });
 };
 
 export const emitChatRead = (

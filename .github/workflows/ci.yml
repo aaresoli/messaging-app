@@ -32,6 +32,8 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/messaging_app?schema=public
+      # Turns on the tests that need a real database.
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/messaging_app?schema=public
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -42,9 +44,9 @@ jobs:
       # The build generates the database client the linter and tests need.
       - run: npm run build
       - run: npm run lint
-      - run: npm test
       - name: Database migrations apply to an empty database
         run: npm run prisma:migrate --workspace messaging-app-backend
+      - run: npm test
       - run: npm audit --omit=dev --audit-level=high
 
   # Each app is deployed from its own folder, with its own lockfile.

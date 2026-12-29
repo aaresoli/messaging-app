@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadDraft } from "../../lib/drafts";
+import type { ComposerTarget } from "../../lib/messageActions";
 import { QueryClient, QueryClientProvider } from "../../lib/query";
 import { MessageComposer } from "./MessageComposer";
 
@@ -11,13 +12,24 @@ const socket = vi.hoisted(() => ({
 }));
 vi.mock("../../contexts/SocketProvider", () => ({ useSocketActions: () => socket }));
 
+const client = new QueryClient();
 const user = { id: "me", firstName: "Alex", lastName: "Reed" };
-const show = (chatId = "chat") =>
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <MessageComposer key={chatId} chatId={chatId} currentUser={user} onMessageSent={vi.fn()} />
-    </QueryClientProvider>,
-  );
+const onEditLast = vi.fn();
+const composer = (chatId = "chat", target: ComposerTarget | null = null) => (
+  <QueryClientProvider client={client}>
+    <MessageComposer
+      key={chatId}
+      chatId={chatId}
+      currentUser={user}
+      onMessageSent={vi.fn()}
+      target={target}
+      targetAuthor="You"
+      onTargetDone={vi.fn()}
+      onEditLast={onEditLast}
+    />
+  </QueryClientProvider>
+);
+const show = (chatId = "chat") => render(composer(chatId));
 const box = () => screen.getByLabelText<HTMLTextAreaElement>("Message");
 const type = (value: string) => fireEvent.change(box(), { target: { value } });
 const png = new File(["x"], "photo.png", { type: "image/png" });
@@ -40,6 +52,34 @@ describe("MessageComposer", () => {
     expect(socket.sendTextMessage.mock.calls[0][0]).toMatchObject({ content: "hello" });
     expect(box().value).toBe("");
     expect(loadDraft("me", "chat")).toBe("");
+  });
+
+  it("keeps the saved draft while another message is edited", () => {
+    const { rerender } = show();
+    type("half a thought");
+    const message = {
+      id: "m1",
+      senderId: "me",
+      content: "first version",
+      type: "TEXT" as const,
+      status: "SENT" as const,
+      createdAt: "2026-06-14T09:00:00.000Z",
+    };
+    rerender(composer("chat", { mode: "edit", message }));
+    expect(box().value).toBe("first version");
+    type("second version");
+    expect(loadDraft("me", "chat")).toBe("half a thought");
+    rerender(composer());
+    expect(box().value).toBe("half a thought");
+  });
+
+  it("edits the last message on Up only when the box is empty", () => {
+    show();
+    fireEvent.keyDown(box(), { key: "ArrowUp" });
+    expect(onEditLast).toHaveBeenCalledOnce();
+    type("text");
+    fireEvent.keyDown(box(), { key: "ArrowUp" });
+    expect(onEditLast).toHaveBeenCalledOnce();
   });
 
   it("does not send on Shift+Enter, while composing, or when there is only space", () => {

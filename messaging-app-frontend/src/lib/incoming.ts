@@ -26,5 +26,3 @@ export const findIncoming = (
     return isNew ? [{ chat, message }] : [];
   });
 };
-
-export const isMuted = (chat: Chat) => chat.ext?.muted === true;

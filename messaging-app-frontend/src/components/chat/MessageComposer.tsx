@@ -11,28 +11,38 @@ import { apiFetch } from "../../lib/api";
 import { loadDraft, saveDraft } from "../../lib/drafts";
 import { useFileDrop, usePreviewUrl } from "../../lib/imageInput";
 import { imageProblem, pastedFiles } from "../../lib/images";
-import { useKeepAtBottom } from "../../lib/keepAtBottom";
 import { upsertMessage, type MessagesInfiniteData } from "../../lib/messagePages";
+import { editMessage, toReplyPreview, type ComposerTarget } from "../../lib/messageActions";
 import { createOptimisticMessage } from "../../lib/messages";
 import { useMutation, useQueryClient } from "../../lib/query";
-import type { Message, User } from "../../types";
+import type { Message, MessageExt, User } from "../../types";
 import { ImageIcon, SendHorizontal, X } from "../Icons";
+import { ComposerTargetBar, useComposerTarget } from "./ComposerTarget";
 
 const MAX_LENGTH = 4000;
 const SHOW_COUNT_FROM = 3800;
 
 type PendingPayload =
-  | { kind: "TEXT"; clientMessageId: string; content: string }
+  | { kind: "TEXT"; clientMessageId: string; content: string; ext?: MessageExt }
   | { kind: "IMAGE"; clientMessageId: string; formData: FormData };
 
 export function MessageComposer({
   chatId,
   currentUser,
   onMessageSent,
+  target,
+  targetAuthor,
+  onTargetDone,
+  onEditLast,
 }: {
   chatId: string;
   currentUser: User;
   onMessageSent: (message: Message) => void;
+  /** The message being replied to or edited. */
+  target: ComposerTarget | null;
+  targetAuthor: string;
+  onTargetDone: () => void;
+  onEditLast: () => void;
 }) {
   const queryClient = useQueryClient();
   const { startTyping, stopTyping, sendTextMessage } = useSocketActions();
@@ -43,9 +53,11 @@ export function MessageComposer({
   const [sendError, setSendError] = useState<string | null>(null);
   const [failedSend, setFailedSend] = useState<PendingPayload | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const formRef = useRef<HTMLFormElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const sendRef = useRef<HTMLButtonElement>(null);
+  const [editError, setEditError] = useState<{ id: string; text: string } | null>(null);
+  const editing = target?.mode === "edit";
+  useComposerTarget(target, onTargetDone, draft, setDraft, textRef);
   const objectUrlsRef = useRef<Map<string, string>>(new Map());
 
   const revokeObjectUrl = useCallback(
@@ -78,16 +90,15 @@ export function MessageComposer({
     objectUrlsRef.current.clear();
   }, [chatId]);
 
-  useKeepAtBottom(formRef);
-
   const changeDraft = (text: string) => {
     setDraft(text);
-    saveDraft(currentUser.id, chatId, text);
+    // An edit only borrows the box. The saved draft is what comes back after it.
+    if (!editing) saveDraft(currentUser.id, chatId, text);
   };
 
   const attachFiles = (files: File[]) => {
     const file = files[0];
-    if (!file) return;
+    if (!file || editing) return;
     const problem =
       files.length > 1 ? "Send one image at a time." : imageProblem(file);
     setImageError(problem);
@@ -114,20 +125,22 @@ export function MessageComposer({
   const sendMutation = useMutation({
     mutationFn: async (payload: PendingPayload): Promise<Message> => {
       if (payload.kind === "TEXT") {
-        const ack = await sendTextMessage({
+        const { id, ...ack } = await sendTextMessage({
           chatId,
           content: payload.content,
           clientMessageId: payload.clientMessageId,
+          replyToId: payload.ext?.replyTo?.id,
         });
         return {
-          id: ack.id,
+          id,
           chatId,
           senderId: currentUser.id,
           content: payload.content,
           type: "TEXT",
-          status: ack.status,
+          ext: payload.ext,
+          // A repeated send gets the message as it is now, which may be edited or deleted.
+          ...ack,
           clientMessageId: payload.clientMessageId,
-          createdAt: ack.createdAt,
         };
       }
       return (
@@ -174,6 +187,14 @@ export function MessageComposer({
     },
   });
 
+  const editMutation = useMutation({
+    mutationFn: ({ id, content }: { id: string; content: string }) =>
+      editMessage(queryClient, chatId, id, content),
+    onSuccess: onTargetDone,
+    onError: (error, { id }) =>
+      setEditError({ id, text: error instanceof Error ? error.message : "Edit failed" }),
+  });
+
   const retryFailedSend = () => {
     if (!failedSend || sendMutation.isPending) return;
     setSendError(null);
@@ -200,23 +221,36 @@ export function MessageComposer({
 
   const trimmed = draft.trim();
   const tooLong = trimmed.length > MAX_LENGTH;
-  const canSend = !sendMutation.isPending && (image !== null || (trimmed !== "" && !tooLong));
+  const canSend = editing
+    ? !editMutation.isPending && trimmed !== "" && !tooLong
+    : !sendMutation.isPending && (image !== null || (trimmed !== "" && !tooLong));
+  // An image waiting to be sent keeps its place while a message is edited.
+  const showsImage = image !== null && !editing;
 
   const handleSubmit = (event?: FormEvent) => {
     event?.preventDefault();
     if (!canSend) return;
+    if (editing) {
+      setEditError(null);
+      editMutation.mutate({ id: target.message.id, content: trimmed });
+      return;
+    }
 
     const clientMessageId = crypto.randomUUID();
     const imageUrl = image ? URL.createObjectURL(image) : null;
     if (imageUrl) objectUrlsRef.current.set(clientMessageId, imageUrl);
-    const optimistic = createOptimisticMessage({
-      chatId,
-      currentUser,
-      clientMessageId,
-      draft: trimmed,
-      image,
-      imageUrl,
-    });
+    const ext = target ? { replyTo: toReplyPreview(target.message) } : undefined;
+    const optimistic = {
+      ...createOptimisticMessage({
+        chatId,
+        currentUser,
+        clientMessageId,
+        draft: trimmed,
+        image,
+        imageUrl,
+      }),
+      ...(ext ? { ext } : {}),
+    };
 
     queryClient.setQueryData<MessagesInfiniteData>(
       ["messages", chatId],
@@ -235,10 +269,11 @@ export function MessageComposer({
       const formData = new FormData();
       formData.append("clientMessageId", clientMessageId);
       formData.append("type", "IMAGE");
+      if (target) formData.append("replyToId", target.message.id);
       formData.append("image", image);
       payload = { kind: "IMAGE", clientMessageId, formData };
     } else {
-      payload = { kind: "TEXT", clientMessageId, content: trimmed };
+      payload = { kind: "TEXT", clientMessageId, content: trimmed, ext };
     }
 
     setImageError(null);
@@ -249,11 +284,17 @@ export function MessageComposer({
       changeDraft("");
       textRef.current?.focus();
     }
+    onTargetDone();
     sendMutation.mutate(payload);
     stopTyping(chatId);
   };
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "ArrowUp" && !draft && !target) {
+      event.preventDefault();
+      onEditLast();
+      return;
+    }
     if (event.key !== "Enter" || event.shiftKey) return;
     // Enter also picks a word while composing Japanese, Chinese or Korean. Safari only shows that as 229.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -263,7 +304,6 @@ export function MessageComposer({
 
   return (
     <form
-      ref={formRef}
       onSubmit={handleSubmit}
       className="relative shrink-0 border-t border-line bg-panel p-3"
     >
@@ -287,6 +327,14 @@ export function MessageComposer({
             <X size={16} />
           </button>
         </div>
+      )}
+      {target && (
+        <ComposerTargetBar
+          target={target}
+          author={targetAuthor}
+          error={editing && editError?.id === target.message.id ? editError.text : null}
+          onCancel={onTargetDone}
+        />
       )}
       {sendError && (
         <div role="alert" className="mb-2 flex items-center justify-between gap-3 rounded-md border border-coral/30 bg-coral/10 px-3 py-2 text-sm text-coral">
@@ -329,7 +377,8 @@ export function MessageComposer({
           aria-label="Add an image"
           title="Add an image"
           onClick={() => fileRef.current?.click()}
-          className="grid h-[46px] w-11 shrink-0 place-items-center rounded-md border border-line bg-paper text-muted transition hover:text-fern"
+          disabled={editing}
+          className="grid h-[46px] w-11 shrink-0 place-items-center rounded-md border border-line bg-paper text-muted transition enabled:hover:text-fern disabled:opacity-50"
         >
           <ImageIcon size={20} />
         </button>
@@ -346,16 +395,16 @@ export function MessageComposer({
         />
         <div
           className="field grow-text min-w-0 flex-1 rounded-md border border-line bg-paper text-base md:text-sm"
-          data-value={image ? "" : draft}
+          data-value={showsImage ? "" : draft}
         >
           <textarea
             id="message-input"
             ref={textRef}
             rows={1}
-            value={image ? "" : draft}
+            value={showsImage ? "" : draft}
             onChange={(event) => {
               changeDraft(event.target.value);
-              startTyping(chatId);
+              if (!editing) startTyping(chatId);
             }}
             onKeyDown={handleKeyDown}
             onPaste={(event) => {
@@ -365,11 +414,11 @@ export function MessageComposer({
               attachFiles(files);
             }}
             onBlur={() => stopTyping(chatId)}
-            disabled={!!image}
+            disabled={showsImage}
             enterKeyHint="send"
             aria-label="Message"
             className="scrollbar-soft w-full resize-none overflow-y-auto bg-transparent"
-            placeholder={image ? "Ready to send image" : "Type a message"}
+            placeholder={showsImage ? "Ready to send image" : "Type a message"}
           />
         </div>
         <button
@@ -383,7 +432,7 @@ export function MessageComposer({
           <SendHorizontal size={20} />
         </button>
       </div>
-      {trimmed.length >= SHOW_COUNT_FROM && !image && (
+      {trimmed.length >= SHOW_COUNT_FROM && !showsImage && (
         <p role="status" className={`mt-2 text-right text-xs ${tooLong ? "text-coral" : "text-muted"}`}>
           {tooLong
             ? `${trimmed.length - MAX_LENGTH} characters too long`

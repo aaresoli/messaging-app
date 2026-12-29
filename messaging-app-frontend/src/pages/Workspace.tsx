@@ -2,15 +2,18 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react
 import { Avatar } from "../components/Avatar";
 import { LogOut, MessageCircle, Plus, Search, Settings, Users } from "../components/Icons";
 import { ChatPane } from "../components/chat/ChatPane";
-import { ChatRow } from "../components/chat/ChatRow";
+import { ChatList } from "../components/chat/ChatList";
 import { MessageAlerts } from "../components/chat/MessageAlerts";
 import { MobileNav, RailButton } from "../components/chat/NavButtons";
+import { SearchResults } from "../components/chat/SearchResults";
 import { Placeholder, RowsLoading } from "../components/Placeholders";
 import { useAuth } from "../contexts/AuthProvider";
 import { SocketProvider, moveChatToTopOrUpdate, useSocketActions } from "../contexts/SocketProvider";
 import { apiFetch } from "../lib/api";
-import { sortChats } from "../lib/chats";
+import "../lib/groups";
+import { isChatArchived, sortChats } from "../lib/chats";
 import { useIsWide } from "../lib/media";
+import type { JumpTarget } from "../lib/messageWindow";
 import { useQuery, useQueryClient } from "../lib/query";
 import { fullName } from "../lib/time";
 import type { Chat, ChatsResponse, Message, User, UsersMap } from "../types";
@@ -36,7 +39,8 @@ function WorkspaceInner() {
   const { user, logout, refreshUser } = useAuth();
   const { joinChat, leaveChat, markChatRead } = useSocketActions();
   const queryClient = useQueryClient();
-  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [activeChatId, setActiveChatId] = useState<string | null | undefined>();
+  const [jump, setJump] = useState<JumpTarget | null>(null);
   const [panel, setPanel] = useState<"chats" | "users" | "profile">("chats");
   const [search, setSearch] = useState("");
   const [groupOpen, setGroupOpen] = useState(false);
@@ -81,17 +85,21 @@ function WorkspaceInner() {
   const chats = chatsQuery.data ?? EMPTY_CHATS;
   const usersMap = usersMapQuery.data ?? EMPTY_USERS_MAP;
 
-  const effectiveChatId = activeChatId ?? chats[0]?.id ?? null;
-
-  // A new message moves its chat to the top. Without this the open chat would change while you type in it.
-  useEffect(() => {
-    if (!activeChatId && effectiveChatId) setActiveChatId(effectiveChatId);
-  }, [activeChatId, effectiveChatId]);
+  // The first chat opens by itself once. After that, chats changing places must not switch the open one.
+  const firstChatId = chats.find((chat) => !isChatArchived(chat))?.id;
+  if (activeChatId === undefined && firstChatId) setActiveChatId(firstChatId);
+  const effectiveChatId = activeChatId ?? null;
 
   const activeChat = useMemo(
     () => chats.find((chat) => chat.id === effectiveChatId) ?? null,
     [chats, effectiveChatId],
   );
+
+  // The open chat is gone: this person left it, or was removed.
+  if (activeChatId && chatsQuery.data && !activeChat) {
+    setActiveChatId(null);
+    setMobileChatOpen(false);
+  }
 
   useEffect(() => {
     if (!effectiveChatId) return;
@@ -107,11 +115,13 @@ function WorkspaceInner() {
 
   const handleSelectChat = useCallback((chatId: string) => {
     setActiveChatId(chatId);
+    setJump(null);
     setMobileChatOpen(true);
   }, []);
 
   const jumpToChat = useCallback((chatId: string) => {
     setActiveChatId(chatId);
+    setJump(null);
     setPanel("chats");
     setMobileChatOpen(true);
     setSwitcherOpen(false);
@@ -133,6 +143,14 @@ function WorkspaceInner() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
+
+  const handleOpenMessage = useCallback((target: JumpTarget) => {
+    setActiveChatId(target.chatId);
+    setJump(target);
+    setMobileChatOpen(true);
+  }, []);
+
+  const handleJumpEnd = useCallback(() => setJump(null), []);
 
   const handleMessageSent = useCallback(
     (message: Message) => {
@@ -184,7 +202,7 @@ function WorkspaceInner() {
       queryClient.setQueryData<Chat[]>(["chats"], (old) => {
         const existing = old ?? EMPTY_CHATS;
         const without = existing.filter((c) => c.id !== result.chat.id);
-        return [result.chat, ...without];
+        return sortChats([result.chat, ...without]);
       });
       jumpToChat(result.chat.id);
       return true;
@@ -315,30 +333,39 @@ function WorkspaceInner() {
                 Check your connection.
               </Placeholder>
             )}
-            {panel === "chats" && chatsQuery.data && filteredChats.length === 0 && (
+            {panel === "chats" && chatsQuery.data && filteredChats.length === 0 && !normalizedSearch && (
               <Placeholder
-                title={normalizedSearch ? "No chat by that name" : "No chats yet"}
-                action={{
-                  label: normalizedSearch ? "Search people" : "Find people",
-                  onClick: () => setPanel("users"),
-                }}
+                title="No chats yet"
+                action={{ label: "Find people", onClick: () => setPanel("users") }}
               >
-                {normalizedSearch
-                  ? "You may not have a chat with them yet."
-                  : "Pick someone to write to, or start a group."}
+                Pick someone to write to, or start a group.
               </Placeholder>
             )}
-            {panel === "chats" &&
-              filteredChats.map((chat) => (
-                <ChatRow
-                  key={chat.id}
-                  chat={chat}
-                  currentUserId={user.id}
-                  usersMap={usersMap}
-                  active={chat.id === effectiveChatId}
-                  onSelect={handleSelectChat}
-                />
-              ))}
+            {panel === "chats" && chatsQuery.data && filteredChats.length === 0 && normalizedSearch && (
+              <p className="flex items-center justify-between gap-3 px-4 py-4 text-sm text-muted">
+                No chat by that name.
+                <button onClick={() => setPanel("users")} className="shrink-0 font-semibold text-fern">
+                  Search people
+                </button>
+              </p>
+            )}
+            {panel === "chats" && (
+              <ChatList
+                chats={filteredChats}
+                currentUserId={user.id}
+                usersMap={usersMap}
+                activeChatId={effectiveChatId}
+                searching={normalizedSearch !== ""}
+                onSelect={handleSelectChat}
+              />
+            )}
+            {panel === "chats" && normalizedSearch && (
+              <SearchResults
+                query={search.trim()}
+                currentUserId={user.id}
+                onOpen={handleOpenMessage}
+              />
+            )}
 
             {panel === "users" &&
               filteredUsers.map((item) => (
@@ -378,6 +405,8 @@ function WorkspaceInner() {
               usersMap={usersMap}
               onBack={() => setMobileChatOpen(false)}
               onMessageSent={handleMessageSent}
+              jump={jump?.chatId === activeChat.id ? jump : null}
+              onJumpEnd={handleJumpEnd}
             />
           ) : (
             <div className="grid h-full place-items-center bg-paper">
@@ -403,10 +432,12 @@ function WorkspaceInner() {
                 ...(old ?? {}),
                 ...result.users,
               }));
-              queryClient.setQueryData<Chat[]>(["chats"], (old) => [
-                result.chat,
-                ...(old ?? EMPTY_CHATS),
-              ]);
+              queryClient.setQueryData<Chat[]>(["chats"], (old) =>
+                sortChats([
+                  result.chat,
+                  ...(old ?? EMPTY_CHATS).filter((c) => c.id !== result.chat.id),
+                ]),
+              );
               setActiveChatId(result.chat.id);
               setMobileChatOpen(true);
               setGroupOpen(false);

@@ -61,3 +61,8 @@ export type ChatMember = Prisma.ChatMemberModel
  * 
  */
 export type Message = Prisma.MessageModel
+/**
+ * Model MessageReaction
+ * 
+ */
+export type MessageReaction = Prisma.MessageReactionModel

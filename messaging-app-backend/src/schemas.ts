@@ -34,6 +34,7 @@ export const messageSchema = z.object({
   content: z.string().trim().max(4000).optional(),
   type: z.enum(["TEXT", "IMAGE"]).default("TEXT"),
   clientMessageId: z.string().trim().min(1).max(100).optional(),
+  replyToId: z.string().uuid().optional(),
 });
 
 export const messagesQuerySchema = z.object({

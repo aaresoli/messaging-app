@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { previewText } from "../../lib/chats";
-import { findIncoming, isMuted } from "../../lib/incoming";
+import { isChatMuted, previewText } from "../../lib/chats";
+import { findIncoming } from "../../lib/incoming";
 import { notificationsOn, showNotification } from "../../lib/notifications";
 import { fullName } from "../../lib/time";
 import type { Chat, Message, UsersMap } from "../../types";
@@ -45,7 +45,7 @@ export function MessageAlerts({
         setSpoken({ id: message.id, text: `${senderName(message)}: ${text}` });
         if (document.hidden) setMissed((count) => count + 1);
       }
-      if ((isOpen && !document.hidden) || isMuted(chat) || !notificationsOn()) continue;
+      if ((isOpen && !document.hidden) || isChatMuted(chat) || !notificationsOn()) continue;
       showNotification(chat.name, chat.isGroup ? `${senderName(message)}: ${text}` : text, {
         tag: chat.id,
         onClick: () => onOpenChat(chat.id),

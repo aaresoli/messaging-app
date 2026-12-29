@@ -4,20 +4,28 @@ import { logger } from "../config/logger.js";
 import { prisma } from "../db/prisma.js";
 import { AppError } from "../errors.js";
 import {
+  cacheChatMembersSince,
   chatMembersCache,
   invalidateChatMembers,
+  membershipTime,
   setCachedChatMembers,
   userProfileCache,
 } from "./cache.js";
 import {
+  chatSettingsExt,
   computeChatName,
   formatChat,
   formatMessage,
   formatSenderSummary,
   formatSlimUser,
+  withExt,
+  type ChatSettings,
+  type Ext,
   type MessageLike,
   type UserLike,
 } from "./formatters.js";
+import { assertReplyTarget } from "./messageActions.service.js";
+import { messageExtInclude, messageExtSql } from "./messageExt.js";
 
 const publicUserSelect = {
   id: true,
@@ -31,6 +39,7 @@ const publicUserSelect = {
 };
 
 const messageInclude = {
+  ...messageExtInclude,
   sender: {
     select: publicUserSelect,
   },
@@ -61,6 +70,7 @@ export const getChatMemberIds = async (chatId: string): Promise<string[]> => {
   const cached = chatMembersCache.get(chatId);
   if (cached) return cached.ids;
 
+  const since = membershipTime();
   const pool = getPool();
   if (pool) {
     const { rows } = await pool.query<{ userId: string }>(
@@ -68,7 +78,7 @@ export const getChatMemberIds = async (chatId: string): Promise<string[]> => {
       [chatId],
     );
     const ids = rows.map((r) => r.userId);
-    if (ids.length > 0) setCachedChatMembers(chatId, ids);
+    if (ids.length > 0 && !cacheChatMembersSince(since, chatId, ids)) return getChatMemberIds(chatId);
     return ids;
   }
 
@@ -77,7 +87,7 @@ export const getChatMemberIds = async (chatId: string): Promise<string[]> => {
     select: { userId: true },
   });
   const ids = members.map((member) => member.userId);
-  if (ids.length > 0) setCachedChatMembers(chatId, ids);
+  if (ids.length > 0) cacheChatMembersSince(since, chatId, ids);
   return ids;
 };
 
@@ -105,6 +115,7 @@ export const assertChatMember = async (chatId: string, userId: string) => {
 };
 
 export const listChats = async (userId: string) => {
+  const since = membershipTime();
   const pool = getPool();
   if (pool) {
     const { rows } = await pool.query<{
@@ -116,7 +127,7 @@ export const listChats = async (userId: string) => {
         unreadCount: number;
         memberIds: string[];
         lastMessage: MessageLike | null;
-      }> | null;
+      } & ChatSettings> | null;
       users_json: UserLike[] | null;
     }>(
       `WITH my_chats AS (
@@ -127,6 +138,9 @@ export const listChats = async (userId: string) => {
            c."lastMessageAt" AS raw_last_msg_at,
            to_char(c."lastMessageAt", ${TS_FMT}) AS "lastMessageAt",
            my_cm."unreadCount" AS "unreadCount",
+           my_cm.pinned,
+           my_cm.muted,
+           my_cm.archived,
            ARRAY(
              SELECT cm2."userId"
              FROM "ChatMember" cm2
@@ -145,7 +159,8 @@ export const listChats = async (userId: string) => {
              'createdAt', to_char(m.timestamp, ${TS_FMT}),
              'mediaUrl', m."mediaUrl",
              'mediaMimeType', m."mediaMimeType",
-             'mediaSize', m."mediaSize"
+             'mediaSize', m."mediaSize",
+             'ext', ${messageExtSql("m")}
            ) AS msg
            FROM "Message" m
            WHERE m."chatId" = c.id
@@ -153,7 +168,7 @@ export const listChats = async (userId: string) => {
            LIMIT 1
          ) lm ON true
          WHERE my_cm."userId" = $1
-         ORDER BY c."lastMessageAt" DESC
+         ORDER BY my_cm.archived, my_cm.pinned DESC, c."lastMessageAt" DESC
        ),
        distinct_users AS (
          SELECT DISTINCT u.id, u."firstName", u."lastName", u.avatar, u."isOnline",
@@ -178,7 +193,7 @@ export const listChats = async (userId: string) => {
 
     const chats = (row?.chats_json ?? []).map((c) => {
       const memberIds = c.memberIds ?? [];
-      setCachedChatMembers(c.id, memberIds);
+      cacheChatMembersSince(since, c.id, memberIds);
       const members: UserLike[] = [];
       for (const id of memberIds) {
         const u = usersById.get(id);
@@ -197,6 +212,7 @@ export const listChats = async (userId: string) => {
               includeSender: false,
             })
           : null,
+        ...withExt(chatSettingsExt(c)),
       };
     });
 
@@ -215,6 +231,8 @@ export const listChats = async (userId: string) => {
     Object.assign(users, formatted.users);
     return formatted.chat;
   });
+  const rank = (ext?: Ext) => (ext?.archived ? 2 : ext?.pinned ? 0 : 1);
+  chats.sort((a, b) => rank(a.ext) - rank(b.ext));
   return { chats, users };
 };
 
@@ -229,6 +247,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
     return { ...chatsResult, activeChatId, activeMessages };
   }
 
+  const since = membershipTime();
   const { rows } = await pool.query<{
     chats_json: Array<{
       id: string;
@@ -238,7 +257,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
       unreadCount: number;
       memberIds: string[];
       lastMessage: MessageLike | null;
-    }> | null;
+    } & ChatSettings> | null;
     users_json: UserLike[] | null;
     top_messages: MessageLike[] | null;
   }>(
@@ -250,6 +269,9 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
          c."lastMessageAt" AS raw_last_msg_at,
          to_char(c."lastMessageAt", ${TS_FMT}) AS "lastMessageAt",
          my_cm."unreadCount" AS "unreadCount",
+         my_cm.pinned,
+         my_cm.muted,
+         my_cm.archived,
          ARRAY(
            SELECT cm2."userId"
            FROM "ChatMember" cm2
@@ -268,7 +290,8 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
            'createdAt', to_char(m.timestamp, ${TS_FMT}),
            'mediaUrl', m."mediaUrl",
            'mediaMimeType', m."mediaMimeType",
-           'mediaSize', m."mediaSize"
+           'mediaSize', m."mediaSize",
+           'ext', ${messageExtSql("m")}
          ) AS msg
          FROM "Message" m
          WHERE m."chatId" = c.id
@@ -276,7 +299,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
          LIMIT 1
        ) lm ON true
        WHERE my_cm."userId" = $1
-       ORDER BY c."lastMessageAt" DESC
+       ORDER BY my_cm.archived, my_cm.pinned DESC, c."lastMessageAt" DESC
      ),
      distinct_users AS (
        SELECT DISTINCT u.id, u."firstName", u."lastName", u.avatar, u."isOnline",
@@ -286,7 +309,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
        JOIN "User" u ON u.id = mid.uid
      ),
      top_chat AS (
-       SELECT id FROM my_chats ORDER BY raw_last_msg_at DESC LIMIT 1
+       SELECT id FROM my_chats ORDER BY archived, pinned DESC, raw_last_msg_at DESC LIMIT 1
      ),
      top_msgs AS (
        SELECT
@@ -298,7 +321,8 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
          to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
          m."mediaUrl",
          m."mediaMimeType",
-         m."mediaSize"
+         m."mediaSize",
+         ${messageExtSql("m")} AS ext
        FROM "Message" m
        WHERE m."chatId" = (SELECT id FROM top_chat)
        ORDER BY m.timestamp DESC, m.id DESC
@@ -321,7 +345,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
 
   const chats = (row?.chats_json ?? []).map((c) => {
     const memberIds = c.memberIds ?? [];
-    setCachedChatMembers(c.id, memberIds);
+    cacheChatMembersSince(since, c.id, memberIds);
     const members: UserLike[] = [];
     for (const id of memberIds) {
       const u = usersById.get(id);
@@ -337,6 +361,7 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
       lastMessage: c.lastMessage
         ? formatMessage(c.lastMessage, { includeChatId: false, includeSender: false })
         : null,
+      ...withExt(chatSettingsExt(c)),
     };
   });
 
@@ -349,6 +374,17 @@ export const getBootstrapChatsAndMessages = async (userId: string) => {
     const oldest = page[page.length - 1];
     const nextCursor = hasMore && oldest ? encodeKeysetCursor(oldest.createdAt, oldest.id) : null;
     const senders: Record<string, unknown> = {};
+    // Someone who has left a group is in none of the member lists, but their messages stay.
+    const formerIds = Array.from(new Set(page.map((m) => m.senderId))).filter(
+      (id) => !usersById.has(id),
+    );
+    if (formerIds.length > 0) {
+      const { rows: former } = await pool.query<UserLike>(
+        `SELECT id, "firstName", "lastName", avatar FROM "User" WHERE id = ANY($1::text[])`,
+        [formerIds],
+      );
+      for (const u of former) senders[u.id] = formatSenderSummary(u);
+    }
     for (const m of page) {
       const u = usersById.get(m.senderId);
       if (u && !senders[m.senderId]) senders[m.senderId] = formatSenderSummary(u);
@@ -466,7 +502,7 @@ export const startGroupChat = async (
   return formatted;
 };
 
-const parseKeysetCursor = (cursor?: string) => {
+export const parseKeysetCursor = (cursor?: string) => {
   if (!cursor) return null;
   const idx = cursor.indexOf("_");
   if (idx === -1) return { id: cursor, tsIso: null };
@@ -476,7 +512,7 @@ const parseKeysetCursor = (cursor?: string) => {
   return { id, tsIso: new Date(ms).toISOString() };
 };
 
-const encodeKeysetCursor = (createdAt: Date | string, id: string) =>
+export const encodeKeysetCursor = (createdAt: Date | string, id: string) =>
   `${new Date(createdAt).getTime()}_${id}`;
 
 export const getMessages = async (
@@ -503,7 +539,8 @@ export const getMessages = async (
            to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
            m."mediaUrl",
            m."mediaMimeType",
-           m."mediaSize"
+           m."mediaSize",
+           ${messageExtSql("m")} AS ext
          FROM "Message" m
          WHERE m."chatId" = $1
          ORDER BY m.timestamp DESC, m.id DESC
@@ -522,7 +559,8 @@ export const getMessages = async (
            to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
            m."mediaUrl",
            m."mediaMimeType",
-           m."mediaSize"
+           m."mediaSize",
+           ${messageExtSql("m")} AS ext
          FROM "Message" m
          WHERE m."chatId" = $1
            AND (m.timestamp, m.id) < ($2::timestamp, $3)
@@ -542,7 +580,8 @@ export const getMessages = async (
            to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
            m."mediaUrl",
            m."mediaMimeType",
-           m."mediaSize"
+           m."mediaSize",
+           ${messageExtSql("m")} AS ext
          FROM "Message" m
          WHERE m."chatId" = $1
            AND (m.timestamp, m.id) < (SELECT timestamp, id FROM "Message" WHERE id = $2)
@@ -634,11 +673,16 @@ export const getMessages = async (
 // A client message ID marks retries of one message. If it belongs to a message in another chat,
 // or to different text, returning that message would leak it and drop the new one.
 const assertSameMessage = (
-  existing: { chatId?: string; type?: string; content?: string | null },
+  existing: MessageLike,
   chatId: string,
   input: { type: "TEXT" | "IMAGE"; content?: string },
 ) => {
-  const sameContent = input.type === "IMAGE" || existing.content === input.content;
+  // Once edited or deleted, the text that was first sent is gone, so there is nothing to compare.
+  const { ext } = formatMessage(existing);
+  const sameContent =
+    input.type === "IMAGE" ||
+    Boolean(ext?.edited || ext?.deleted) ||
+    existing.content === input.content;
   if (existing.chatId !== chatId || existing.type !== input.type || !sameContent) {
     throw new AppError(409, "This message ID is already in use", "MESSAGE_ID_IN_USE");
   }
@@ -654,6 +698,7 @@ export const sendMessageFast = async (
     content?: string;
     type: "TEXT" | "IMAGE";
     clientMessageId?: string;
+    replyToId?: string;
     file?: Express.Multer.File;
   },
 ) => {
@@ -671,6 +716,7 @@ export const sendMessageFast = async (
     if (!cachedMembers) {
       await assertChatMember(chatId, userId);
     }
+    if (input.replyToId) await assertReplyTarget(chatId, input.replyToId);
 
     let media: {
       url: string;
@@ -688,6 +734,7 @@ export const sendMessageFast = async (
     const content = input.type === "IMAGE" ? (media?.url ?? "") : (input.content ?? "");
 
     try {
+      const since = membershipTime();
       const store = () => pool.query<{
         is_member: boolean;
         created: boolean;
@@ -695,37 +742,45 @@ export const sendMessageFast = async (
         msg: MessageLike | null;
         sender: UserLike | null;
       }>(
+        // Locking the chat, then the sender's own row, waits for any membership change in progress.
+        // A sender who was removed meanwhile is then no longer found.
         `WITH membership AS (
-           SELECT 1 FROM "ChatMember" WHERE "chatId" = $1 AND "userId" = $2
+           SELECT 1 FROM "ChatMember"
+           WHERE "chatId" = (SELECT id FROM "Chat" WHERE id = $1 FOR NO KEY UPDATE) AND "userId" = $2
+           FOR KEY SHARE
          ),
          existing AS (
            SELECT m.id, m."chatId", m."senderId", m.content, m.type, m.status,
                   m."clientMessageId", to_char(m.timestamp, ${TS_FMT}) AS "createdAt",
-                  m."mediaUrl", m."mediaMimeType", m."mediaSize"
+                  m."mediaUrl", m."mediaMimeType", m."mediaSize",
+                  ${messageExtSql("m")} AS ext
            FROM "Message" m
            WHERE $5::text IS NOT NULL AND m."senderId" = $2 AND m."clientMessageId" = $5
            LIMIT 1
          ),
          inserted AS (
-           INSERT INTO "Message" (
+           INSERT INTO "Message" AS m (
              id, "chatId", "senderId", content, type, status, "clientMessageId",
-             "mediaUrl", "mediaPublicId", "mediaMimeType", "mediaSize", timestamp, "updatedAt"
+             "mediaUrl", "mediaPublicId", "mediaMimeType", "mediaSize", timestamp, "updatedAt",
+             "replyToId"
            )
            SELECT
              gen_random_uuid()::text, $1, $2, $3, $4::"MessageType", 'SENT'::"MessageStatus", $5,
-             $6, $7, $8, $9, $10::timestamp, $10::timestamp
+             $6, $7, $8, $9, $10::timestamp, $10::timestamp, $11
            WHERE EXISTS (SELECT 1 FROM membership) AND NOT EXISTS (SELECT 1 FROM existing)
            RETURNING
              id, "chatId", "senderId", content, type, status, "clientMessageId",
              to_char(timestamp, ${TS_FMT}) AS "createdAt",
-             "mediaUrl", "mediaMimeType", "mediaSize"
+             "mediaUrl", "mediaMimeType", "mediaSize",
+             ${messageExtSql("m")} AS ext
          ),
          upd_chat AS (
            UPDATE "Chat" SET "lastMessageAt" = $10::timestamp, "updatedAt" = $10::timestamp
            WHERE id = $1 AND EXISTS (SELECT 1 FROM inserted)
          ),
          upd_unread AS (
-           UPDATE "ChatMember" SET "unreadCount" = "unreadCount" + 1
+           UPDATE "ChatMember" SET "unreadCount" = "unreadCount" + 1,
+             archived = archived AND muted
            WHERE "chatId" = $1 AND "userId" <> $2 AND EXISTS (SELECT 1 FROM inserted)
          ),
          member_ids AS (
@@ -749,6 +804,7 @@ export const sendMessageFast = async (
           media?.mimeType ?? null,
           media?.size ?? null,
           nowIso,
+          input.replyToId ?? null,
         ],
       );
 
@@ -777,8 +833,10 @@ export const sendMessageFast = async (
         });
       }
 
-      const memberIds = row.member_ids ?? [];
-      if (memberIds.length > 0) setCachedChatMembers(chatId, memberIds);
+      let memberIds = row.member_ids ?? [];
+      if (memberIds.length > 0 && !cacheChatMembersSince(since, chatId, memberIds)) {
+        memberIds = await getChatMemberIds(chatId);
+      }
 
       const formatted = formatMessage(
         { ...row.msg, sender: row.sender },
@@ -801,6 +859,7 @@ export const sendMessageFast = async (
 
   // Fallback Prisma path (used when pool is absent, e.g., unit tests mocking prisma)
   await assertChatMember(chatId, userId);
+  if (input.replyToId) await assertReplyTarget(chatId, input.replyToId);
 
   if (input.clientMessageId) {
     const existing = await prisma.message.findUnique({
@@ -860,6 +919,7 @@ export const sendMessageFast = async (
           type: input.type,
           status: "SENT",
           clientMessageId: input.clientMessageId,
+          replyToId: input.replyToId,
           mediaUrl: media?.url,
           mediaPublicId: media?.publicId,
           mediaMimeType: media?.mimeType,
@@ -881,6 +941,10 @@ export const sendMessageFast = async (
         data: {
           unreadCount: { increment: 1 },
         },
+      });
+      await tx.chatMember.updateMany({
+        where: { chatId, userId: { not: userId }, archived: true, muted: false },
+        data: { archived: false },
       });
 
       return { message, created: true };
@@ -920,6 +984,7 @@ export const sendMessage = async (
     content?: string;
     type: "TEXT" | "IMAGE";
     clientMessageId?: string;
+    replyToId?: string;
     file?: Express.Multer.File;
   },
 ) => {

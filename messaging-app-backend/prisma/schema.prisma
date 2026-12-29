@@ -23,6 +23,7 @@ model User {
   lastSeen          DateTime     @default(now())
   memberships       ChatMember[]
   sentMessages      Message[]    @relation("SentMessages")
+  messageReactions  MessageReaction[]
 
   @@index([firstName, lastName])
 }
@@ -49,6 +50,9 @@ model ChatMember {
   joinedAt    DateTime       @default(now())
   lastReadAt  DateTime?
   unreadCount Int            @default(0)
+  pinned      Boolean        @default(false)
+  muted       Boolean        @default(false)
+  archived    Boolean        @default(false)
   chat        Chat           @relation(fields: [chatId], references: [id], onDelete: Cascade)
   user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -73,12 +77,36 @@ model Message {
   mediaSize        Int?
   legacyReceiverId String?       @map("receiverId")
   legacyRead       Boolean?      @map("read")
+  replyToId        String?
+  editedAt         DateTime?
+  deletedAt        DateTime?
+  /// Goes up with every edit, deletion and reaction, so a device can ignore an older copy.
+  revision         Int           @default(0)
   chat             Chat          @relation(fields: [chatId], references: [id], onDelete: Cascade)
   sender           User          @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+
+  replyTo          Message?      @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies          Message[]     @relation("MessageReplies")
+  reactions        MessageReaction[]
 
   @@unique([senderId, clientMessageId])
   @@index([chatId, createdAt, id])
   @@index([senderId])
+  @@index([replyToId])
+  @@index([content(ops: raw("gin_trgm_ops"))], map: "Message_content_trgm_idx", type: Gin)
+}
+
+model MessageReaction {
+  id        String   @id @default(uuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime @default(now())
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, emoji])
+  @@index([userId])
 }
 
 enum ChatMemberRole {

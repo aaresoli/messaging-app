@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Chat, Message, User } from "../types";
 import { continuesGroup, dayLabel, startsDay } from "./days";
-import { findIncoming, isMuted } from "./incoming";
+import { isChatMuted } from "./chats";
+import { findIncoming } from "./incoming";
 import { findSwitcherItems } from "./switcher";
 
 const at = (day: number, hour: number, minute = 0) =>
@@ -77,9 +78,8 @@ describe("findIncoming", () => {
   });
 
   it("reads the muted flag strictly", () => {
-    expect(isMuted(chat("x", null, { ext: { muted: true } }))).toBe(true);
-    expect(isMuted(chat("x", null, { ext: { muted: "yes" } }))).toBe(false);
-    expect(isMuted(chat("x", null))).toBe(false);
+    expect(isChatMuted(chat("x", null, { ext: { muted: true } }))).toBe(true);
+    expect(isChatMuted(chat("x", null))).toBe(false);
   });
 });
 

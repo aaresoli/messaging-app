@@ -31,6 +31,7 @@ import {
 import { upsertMessage, type MessagesInfiniteData } from "../lib/messagePages";
 import { SEND_TIMEOUT_MS, emitWithReply } from "../lib/socketSend";
 import { applyChatEvent, type ChatEvent } from "../lib/chatEvents";
+import { extAfterMessage, placeChatFirst } from "../lib/chats";
 import type { Chat, Message, User, UsersMap } from "../types";
 
 type SocketStatusState = {
@@ -48,7 +49,8 @@ type SocketActions = {
     chatId: string;
     content: string;
     clientMessageId: string;
-  }) => Promise<{ id: string; createdAt: string; status: Message["status"] }>;
+    replyToId?: string;
+  }) => Promise<Pick<Message, "id" | "createdAt" | "status"> & Partial<Message>>;
   markChatRead: (chatId: string) => void;
 };
 
@@ -73,19 +75,10 @@ export const moveChatToTopOrUpdate = (
   if (!chats || chats.length === 0) return chats;
   const idx = chats.findIndex((c) => c.id === chatId);
   if (idx === -1) return chats;
-  const updated = updater(chats[idx]);
-  if (idx === 0) {
-    const copy = [...chats];
-    copy[0] = updated;
-    return copy;
-  }
-  const copy = new Array<Chat>(chats.length);
-  copy[0] = updated;
-  let pos = 1;
-  for (let i = 0; i < chats.length; i++) {
-    if (i !== idx) copy[pos++] = chats[i];
-  }
-  return copy;
+  return placeChatFirst(
+    chats.filter((_, i) => i !== idx),
+    updater(chats[idx]),
+  );
 };
 
 export const SocketProvider = ({ children }: { children: ReactNode }) => {
@@ -224,6 +217,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
       queryClient.setQueryData<Chat[]>(["chats"], (old) =>
         moveChatToTopOrUpdate(old, chatId, (chat) => ({
           ...chat,
+          ext: extAfterMessage(chat, message, currentUserId),
           lastMessage: message,
           lastMessageAt: message.createdAt,
           unreadCount:
@@ -404,13 +398,16 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
       chatId,
       content,
       clientMessageId,
+      replyToId,
     }: {
       chatId: string;
       content: string;
       clientMessageId: string;
+      replyToId?: string;
     }) => {
       const sock = socketRef.current;
-      if (sock?.connected) {
+      // The packed socket message has no room for what it replies to.
+      if (sock?.connected && !replyToId) {
         const answer = await emitWithReply(
           sock,
           WIRE_EVENT.MESSAGE_SEND,
@@ -432,7 +429,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
         `/api/chats/${chatId}/messages`,
         {
           method: "POST",
-          body: { content, type: "TEXT", clientMessageId },
+          body: { content, type: "TEXT", clientMessageId, replyToId },
           signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
         },
       ).catch((error: unknown) => {
@@ -442,11 +439,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
         }
         throw error;
       });
-      return {
-        id: res.message.id,
-        createdAt: res.message.createdAt,
-        status: res.message.status,
-      };
+      return res.message;
     },
     [],
   );

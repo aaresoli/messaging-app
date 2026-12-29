@@ -45,7 +45,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         const boot = await consumeBootstrap();
         if (cancelled) return;
         if (boot.authenticated) {
-          queryClient.setQueryData(["usersMap"], boot.users);
+          // Someone who has left a group is only among the senders of its messages.
+          queryClient.setQueryData(["usersMap"], {
+            ...boot.activeMessages?.senders,
+            ...boot.users,
+          });
           queryClient.setQueryData(["chats"], boot.chats);
           if (boot.activeChatId && boot.activeMessages) {
             queryClient.setQueryData(["messages", boot.activeChatId], {
