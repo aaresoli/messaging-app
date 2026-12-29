@@ -13,6 +13,8 @@ Important endpoints:
 - `POST /api/chats/direct`
 - `POST /api/chats/group`
 - `GET /api/chats/:chatId/messages?cursor&limit`
+- `GET /api/chats/:chatId/messages?around=messageId` (or `after=cursor`) for messages further back
+- `GET /api/search/messages?q&chatId&cursor`
 - `POST /api/chats/:chatId/messages`
 - `POST /api/chats/:chatId/read`
 - `GET /api/users`

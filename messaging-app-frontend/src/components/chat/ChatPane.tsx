@@ -8,6 +8,12 @@ import {
   type ComposerTarget,
 } from "../../lib/messageActions";
 import { mergeNewestPage, messagesInOrder } from "../../lib/messagePages";
+import {
+  joinWindow,
+  useMessageWindow,
+  windowMessages,
+  type JumpTarget,
+} from "../../lib/messageWindow";
 import { useInfiniteQuery, useQueryClient } from "../../lib/query";
 import { fullName } from "../../lib/time";
 import { useVirtualizer } from "../../lib/virtual";
@@ -17,18 +23,26 @@ import type { MessageActionHandlers } from "./MessageActions";
 import { MessageBubble } from "./MessageBubble";
 import { MessageComposer } from "./MessageComposer";
 
+// Row heights are guesses until a row is drawn, so the list keeps correcting its place for a moment.
+const SETTLE_MS = 600;
+const HIGHLIGHT_MS = 2500;
+
 export function ChatPane({
   chat,
   currentUser,
   usersMap,
   onBack,
   onMessageSent,
+  jump,
+  onJumpEnd,
 }: {
   chat: Chat;
   currentUser: User;
   usersMap: UsersMap;
   onBack: () => void;
   onMessageSent: (message: Message) => void;
+  jump: JumpTarget | null;
+  onJumpEnd: () => void;
 }) {
   const queryClient = useQueryClient();
   const { markChatRead } = useSocketActions();
@@ -37,7 +51,11 @@ export function ChatPane({
   const olderScrollSnapshotRef = useRef<{ height: number; top: number } | null>(
     null,
   );
-  const currentChatRef = useRef<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const currentViewRef = useRef<string | JumpTarget | null>(null);
+  const followedLatestRef = useRef(true);
+  const settledJumpRef = useRef<JumpTarget | null>(null);
+  const [fadedJump, setFadedJump] = useState<JumpTarget | null>(null);
 
   const messagesQuery = useInfiniteQuery({
     queryKey: ["messages", chat.id],
@@ -61,13 +79,26 @@ export function ChatPane({
     mergeFresh: mergeNewestPage,
   });
 
-  const messages = useMemo(
+  const latestMessages = useMemo(
     () => messagesInOrder(messagesQuery.data),
     [messagesQuery.data],
   );
+  const jumpWindow = useMessageWindow(chat.id, jump);
+  const { messages, reachesLatest, startsInWindow } = useMemo(
+    () => joinWindow(windowMessages(jumpWindow.data), latestMessages),
+    [jumpWindow.data, latestMessages],
+  );
+  const jumpIndex = useMemo(
+    () =>
+      jump && jumpWindow.status === "ready"
+        ? messages.findIndex((message) => message.id === jump.messageId)
+        : -1,
+    [jump, jumpWindow.status, messages],
+  );
+  const jumpShown = jumpIndex !== -1;
 
-  const lastMessage = messages[messages.length - 1];
-  const hasInitializedMessagesRef = useRef(messages.length > 0);
+  const lastMessage = latestMessages[latestMessages.length - 1];
+  const hasInitializedMessagesRef = useRef(latestMessages.length > 0);
   const lastMarkedMsgRef = useRef<string | null>(lastMessage?.id ?? null);
 
   useEffect(() => {
@@ -85,6 +116,14 @@ export function ChatPane({
       markChatRead(chat.id);
     }
   }, [chat.id, currentUser.id, lastMessage, markChatRead]);
+
+  // Someone who sends a message wants to see it, so leave the older messages.
+  const lastSeenIdRef = useRef(lastMessage?.id);
+  useEffect(() => {
+    if (lastSeenIdRef.current === lastMessage?.id) return;
+    lastSeenIdRef.current = lastMessage?.id;
+    if (lastMessage?.status === "SENDING") onJumpEnd();
+  }, [lastMessage, onJumpEnd]);
 
   const latestOtherRead = useMemo(() => {
     let bestIso: string | undefined;
@@ -119,6 +158,7 @@ export function ChatPane({
     overscan: 4,
   });
   const { isVisible } = virtualizer;
+  const view = jumpShown && jump ? jump : chat.id;
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
@@ -126,9 +166,12 @@ export function ChatPane({
 
     // On phones the pane is hidden until a chat is opened, and a hidden pane cannot scroll.
     if (!isVisible) {
-      currentChatRef.current = null;
+      currentViewRef.current = null;
       return;
     }
+
+    const followedLatest = followedLatestRef.current;
+    followedLatestRef.current = reachesLatest;
 
     if (olderScrollSnapshotRef.current) {
       const snapshot = olderScrollSnapshotRef.current;
@@ -137,28 +180,62 @@ export function ChatPane({
       return;
     }
 
-    if (currentChatRef.current !== chat.id) {
-      currentChatRef.current = chat.id;
-      scroll.scrollTop = scroll.scrollHeight;
+    if (currentViewRef.current !== view) {
+      currentViewRef.current = view;
+      // The effect below scrolls to a message that was jumped to.
+      if (view === chat.id) scroll.scrollTop = scroll.scrollHeight;
       return;
     }
+
+    // Newer messages that were only just loaded are read from the top, not skipped.
+    if (!followedLatest || !reachesLatest) return;
 
     const distanceFromBottom =
       scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
     if (distanceFromBottom <= 240) {
       scroll.scrollTop = scroll.scrollHeight;
     }
-  }, [chat.id, isVisible, messages.length]);
+  }, [chat.id, isVisible, messages.length, reachesLatest, view]);
+
+  // Runs on every render, because each row that gets measured moves the message a little.
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    const list = listRef.current;
+    if (!scroll || !list || !isVisible || !jumpShown) return;
+    if (settledJumpRef.current === jump) return;
+    const { start, size } = virtualizer.getItemPosition(jumpIndex);
+    const listTop =
+      list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
+    scroll.scrollTop = listTop + start - Math.max(0, (scroll.clientHeight - size) / 2);
+  });
+
+  useEffect(() => {
+    if (!jump || !jumpShown || !isVisible) return;
+    const settle = setTimeout(() => {
+      settledJumpRef.current = jump;
+    }, SETTLE_MS);
+    const fade = setTimeout(() => setFadedJump(jump), HIGHLIGHT_MS);
+    return () => {
+      clearTimeout(settle);
+      clearTimeout(fade);
+    };
+  }, [isVisible, jump, jumpShown]);
+
+  // The reader's own scrolling always wins.
+  const releaseJump = () => {
+    settledJumpRef.current = jump;
+  };
 
   // An edit, a reaction or the reply bar can push the newest message out of sight. Follow it, but only
-  // for someone who was already at the bottom.
+  // for someone who was already at the bottom of the newest messages.
   const bottomRef = useRef({ max: 0, atBottom: false });
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll || !isVisible) return;
     const max = scroll.scrollHeight - scroll.clientHeight;
-    if (bottomRef.current.atBottom && max > bottomRef.current.max) scroll.scrollTop = max;
-    bottomRef.current = { max, atBottom: max - scroll.scrollTop <= 4 };
+    const jumping = jumpShown && settledJumpRef.current !== jump;
+    if (!jumping && bottomRef.current.atBottom && max > bottomRef.current.max) scroll.scrollTop = max;
+    bottomRef.current = { max, atBottom: !jumping && reachesLatest && max - scroll.scrollTop <= 4 };
   });
 
   const [target, setTarget] = useState<ComposerTarget | null>(null);
@@ -182,7 +259,7 @@ export function ChatPane({
   const clearTarget = useCallback(() => setTarget(null), []);
 
   const editLast = () => {
-    const message = [...messages].reverse().find((item) => canEdit(item, currentUser.id));
+    const message = [...latestMessages].reverse().find((item) => canEdit(item, currentUser.id));
     if (message) setTarget({ mode: "edit", message });
   };
 
@@ -192,7 +269,7 @@ export function ChatPane({
       const scroll = scrollRef.current;
       const index = messageIndexes.get(id);
       if (!scroll || index === undefined) return;
-      scroll.scrollTop = virtualizer.getItemOffset(index) - scroll.clientHeight / 2;
+      scroll.scrollTop = virtualizer.getItemPosition(index).start - scroll.clientHeight / 2;
       setHighlightedId(id);
       // Rows that were never on screen have a guessed height, so aim again once they are measured.
       let tries = 5;
@@ -227,7 +304,9 @@ export function ChatPane({
   }, [chat.id, queryClient]);
 
   const rows = virtualizer.getVirtualItems();
+  const hasOlder = startsInWindow ? jumpWindow.hasOlder : messagesQuery.hasNextPage;
   const loadOlderMessages = async () => {
+    releaseJump();
     const scroll = scrollRef.current;
     if (scroll) {
       olderScrollSnapshotRef.current = {
@@ -235,7 +314,12 @@ export function ChatPane({
         top: scroll.scrollTop,
       };
     }
-    await messagesQuery.fetchNextPage();
+    try {
+      await (startsInWindow ? jumpWindow.loadOlder() : messagesQuery.fetchNextPage());
+    } catch {
+      // The button stays, so it can be pressed again.
+      olderScrollSnapshotRef.current = null;
+    }
   };
 
   return (
@@ -247,11 +331,35 @@ export function ChatPane({
         onBack={onBack}
       />
 
+      {jump && jumpWindow.status === "loading" && (
+        <p role="status" className="border-b border-line bg-panel px-4 py-2 text-sm text-muted">
+          Opening the message…
+        </p>
+      )}
+      {jump && jumpWindow.status === "error" && (
+        <div
+          role="alert"
+          className="flex items-center gap-4 border-b border-coral/30 bg-coral/10 px-4 py-2 text-sm text-coral"
+        >
+          <span className="flex-1">Could not open the message. {jumpWindow.error}</span>
+          <button onClick={jumpWindow.retry} className="font-semibold underline">
+            Try again
+          </button>
+          <button onClick={onJumpEnd} className="font-semibold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <div
         ref={scrollRef}
+        onWheel={releaseJump}
+        onTouchMove={releaseJump}
+        onPointerDown={releaseJump}
+        onKeyDown={releaseJump}
         className="scrollbar-soft min-h-0 flex-1 overflow-y-auto px-4 py-5"
       >
-        {messagesQuery.hasNextPage && (
+        {hasOlder && (
           <button
             onClick={() => void loadOlderMessages()}
             className="mx-auto mb-4 block rounded-full border border-line bg-panel px-4 py-2 text-sm text-muted"
@@ -260,6 +368,7 @@ export function ChatPane({
           </button>
         )}
         <div
+          ref={listRef}
           style={{ height: virtualizer.getTotalSize(), position: "relative" }}
         >
           {rows.map((row) => {
@@ -280,9 +389,9 @@ export function ChatPane({
                 key={row.key}
                 data-index={row.index}
                 ref={virtualizer.measureElement}
-                className={`group absolute left-0 top-0 flex w-full gap-2 py-1 ${
+                className={`group absolute left-0 top-0 flex w-full gap-2 rounded-md py-1 transition-colors duration-700 ${
                   mine ? "justify-end" : "justify-start"
-                }`}
+                } ${row.index === jumpIndex && fadedJump !== jump ? "bg-fern-soft" : ""}`}
                 style={{ transform: `translateY(${row.start}px)` }}
               >
                 <MessageBubble
@@ -300,7 +409,29 @@ export function ChatPane({
             );
           })}
         </div>
+        {!reachesLatest && jumpWindow.hasNewer && (
+          <button
+            onClick={() => {
+              releaseJump();
+              void jumpWindow.loadNewer().catch(() => undefined);
+            }}
+            className="mx-auto mb-12 mt-4 block rounded-full border border-line bg-panel px-4 py-2 text-sm text-muted"
+          >
+            Load newer
+          </button>
+        )}
       </div>
+
+      {jumpShown && !(reachesLatest && virtualizer.distanceToEnd < 80) && (
+        <div className="relative">
+          <button
+            onClick={onJumpEnd}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-ink px-4 py-2 text-sm font-semibold text-panel shadow-md"
+          >
+            Back to latest messages
+          </button>
+        </div>
+      )}
 
       {actionError && (
         <p role="alert" className="border-t border-line bg-panel px-4 py-2 text-sm text-coral">

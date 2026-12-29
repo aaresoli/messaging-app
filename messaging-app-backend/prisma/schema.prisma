@@ -90,6 +90,7 @@ model Message {
   @@index([chatId, createdAt, id])
   @@index([senderId])
   @@index([replyToId])
+  @@index([content(ops: raw("gin_trgm_ops"))], map: "Message_content_trgm_idx", type: Gin)
 }
 
 model MessageReaction {

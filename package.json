@@ -8,7 +8,7 @@
   ],
   "scripts": {
     "dev": "concurrently --kill-others --names backend,frontend \"npm run dev --workspace messaging-app-backend\" \"npm run dev --workspace messaging-app-frontend\"",
-    "db:dev": "npx @electric-sql/pglite-socket --port 5432 --host 127.0.0.1 --extensions pgcrypto --max-connections 10 -d .pglite-data",
+    "db:dev": "npx @electric-sql/pglite-socket --port 5432 --host 127.0.0.1 --extensions pgcrypto,pg_trgm --max-connections 10 -d .pglite-data",
     "build": "npm run build --workspace messaging-app-backend && npm run build --workspace messaging-app-frontend",
     "lint": "npm run lint --workspace messaging-app-backend && npm run lint --workspace messaging-app-frontend",
     "test": "npm run test --workspace messaging-app-backend && npm run test --workspace messaging-app-frontend",

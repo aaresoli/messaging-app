@@ -127,9 +127,13 @@ export function useVirtualizer({
 
   return {
     getTotalSize,
-    getItemOffset: (index: number) => offsets[index] ?? 0,
     getVirtualItems,
     measureElement,
     isVisible: viewport.clientHeight > 0,
+    getItemPosition: (index: number) => ({
+      start: offsets[index],
+      size: offsets[index + 1] - offsets[index],
+    }),
+    distanceToEnd: totalSize - viewport.scrollTop - viewport.clientHeight,
   };
 }
