@@ -2,6 +2,11 @@ import zlib from "node:zlib";
 import type { NextFunction, Request, Response } from "express";
 
 const COMPRESS_THRESHOLD = 32;
+/**
+ * From this size on, compress on another thread. Below it takes about a millisecond at most, but a list
+ * of thousands of users takes 25 ms, during which the server could do nothing else.
+ */
+const ASYNC_THRESHOLD = 64 * 1024;
 
 const brotliOptions = {
   params: {
@@ -88,21 +93,32 @@ export const sendCompressedBuffer = (
     return res.end(rawBuf);
   }
 
-  const compressed =
+  const send = (compressed: Buffer) => {
+    if (compressed.length >= rawBuf.length) {
+      res.setHeader("Content-Length", rawBuf.length);
+      return res.end(rawBuf);
+    }
+
+    res.setHeader("Content-Encoding", encoding);
+    res.setHeader("Content-Length", compressed.length);
+    return res.end(compressed);
+  };
+
+  if (rawBuf.length >= ASYNC_THRESHOLD) {
+    const done = (error: Error | null, compressed: Buffer) => void send(error ? rawBuf : compressed);
+    if (encoding === "br") zlib.brotliCompress(rawBuf, brotliOptions, done);
+    else if (encoding === "gzip") zlib.gzip(rawBuf, gzipOptions, done);
+    else zlib.deflate(rawBuf, gzipOptions, done);
+    return res;
+  }
+
+  return send(
     encoding === "br"
       ? zlib.brotliCompressSync(rawBuf, brotliOptions)
       : encoding === "gzip"
         ? zlib.gzipSync(rawBuf, gzipOptions)
-        : zlib.deflateSync(rawBuf, gzipOptions);
-
-  if (compressed.length >= rawBuf.length) {
-    res.setHeader("Content-Length", rawBuf.length);
-    return res.end(rawBuf);
-  }
-
-  res.setHeader("Content-Encoding", encoding);
-  res.setHeader("Content-Length", compressed.length);
-  return res.end(compressed);
+        : zlib.deflateSync(rawBuf, gzipOptions),
+  );
 };
 
 export const sendWire3 = (req: Request, res: Response, buf: Buffer) => {
