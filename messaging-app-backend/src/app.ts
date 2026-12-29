@@ -24,18 +24,28 @@ export const createApp = () => {
   app.set("etag", false);
   app.use(
     helmet({
-      contentSecurityPolicy: false,
+      // On. If a browser ever shows a response as a page, it can load and run nothing, nor be framed.
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: { "default-src": ["'none'"], "frame-ancestors": ["'none'"] },
+      },
+      // On. Other sites cannot pull answers in as images or scripts. The app itself uses CORS.
+      crossOriginResourcePolicy: { policy: "same-origin" },
+      // On in production. Browsers never fall back to plain HTTP.
+      strictTransportSecurity: env.NODE_ENV === "production" ? undefined : false,
+      // On. Browsers must not guess another content type, which could turn JSON into a script.
+      xContentTypeOptions: true,
+      // Off: frame-ancestors above already covers it.
+      xFrameOptions: false,
+      // Off: these only affect a page that opens windows, follows links or loads other sites.
+      crossOriginOpenerPolicy: false,
+      originAgentCluster: false,
+      referrerPolicy: false,
       xDnsPrefetchControl: false,
+      // Off: only for Internet Explorer, Flash and browser filters that no longer exist.
       xDownloadOptions: false,
       xPermittedCrossDomainPolicies: false,
-      originAgentCluster: false,
-      crossOriginOpenerPolicy: false,
-      crossOriginResourcePolicy: false,
-      referrerPolicy: false,
-      xFrameOptions: false,
       xXssProtection: false,
-      strictTransportSecurity: env.NODE_ENV === "production" ? undefined : false,
-      xContentTypeOptions: true,
     }),
   );
   app.use(
