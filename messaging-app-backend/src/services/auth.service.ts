@@ -100,6 +100,7 @@ export const getUserById = async (id: string) => {
   const pool = getPool();
   if (pool) {
     const res = await pool.query<UserLike & { email: string }>(
+/** The account behind a signed-in session. One that no longer exists counts as signed out. */
       `SELECT ${userCols} FROM "User" WHERE id = $1 LIMIT 1`,
       [id],
     );
@@ -108,7 +109,7 @@ export const getUserById = async (id: string) => {
     user = await prisma.user.findUnique({ where: { id } });
   }
 
-  if (!user) throw new AppError(404, "User not found", "USER_NOT_FOUND");
+  if (!user) throw new AppError(401, "Invalid or expired session", "INVALID_TOKEN");
   userProfileCache.set(id, {
     id: user.id,
     firstName: user.firstName,

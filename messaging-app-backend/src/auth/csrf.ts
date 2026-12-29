@@ -22,7 +22,8 @@ const createToken = () => {
 };
 
 export const isValidCsrfToken = (token: string | undefined) => {
-  if (!token) return false;
+  // cookie-parser turns a cookie that starts with "j:" into an object.
+  if (!token || typeof token !== "string") return false;
   const [nonce, signature] = token.split(".");
   if (!nonce || !signature) return false;
   const expected = Buffer.from(sign(nonce));
